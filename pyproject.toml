@@ -28,3 +28,4 @@ dev = [
 
 [project.scripts]
 fc-data = "forecast_correction.data.__main__:main"
+fc-features = "forecast_correction.features.__main__:main"
