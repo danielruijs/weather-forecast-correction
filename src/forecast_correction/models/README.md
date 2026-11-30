@@ -1,0 +1,76 @@
+# Models
+
+One shared training flow (#23) that every model plugs into: the baselines (#6), XGBoost (#7),
+TabPFN-3.5-Fast (#8), LSTM (#9) and Transformer (#10). Inputs are the feature files from
+[`features/`](../features/README.md); outputs are the 8 errors in `LABELS` order.
+
+```
+uv sync --all-extras                                               # xgboost is core; torch (deep) and tabpfn are extras
+uv run fc-train models                                             # models and their config fields
+uv run fc-train fit raw --example                                  # smoke run on the committed example
+uv run fc-train fit xgboost --months 2025-03:2025-06 --stations 98230,188790
+uv run fc-train fit lstm --months 2025-03:2025-06 --param max_epochs=10
+uv run fc-train predict data/models/xgboost/<run_id> --split test --months 2025-03:2025-06
+uv run fc-train tabpfn-bench --months 2025-03:2025-06 --station 98230 --label err_t2m_1h
+uv run pytest                    # fast tests;  uv run pytest -m fit  trains every model on small synthetic data
+```
+
+`--param field=value` sets any config field (JSON values, e.g. `--param 'grid=[{"max_depth": 6}]'`).
+
+## Flow
+
+| step | where | what |
+|---|---|---|
+| data loading | `data.py` | `load_features(month_stems(...), station_ids)`; `subset`/`concat` keep `table` and `seq` aligned |
+| splits | `data.py` | `PLAN_SPLITS` = plan §6 (train → 2023-11-22, then 365-day val, cal, test); `Splits.chronological` = pilot blocks (default 60/20/10/10 % of the loaded range). `select(f, splits, name)` cuts by `issue_time` and nulls labels whose target lies past the split (`mask_labels_after`) |
+| model interface | `base.py` | `fit(train, val) -> info`, `predict(f) -> (n, 8)`, `save`/`load`; `make_model(name, **config)`, `load_model(dir)` |
+| output format | `predictions.py` | `to_predictions(f, pred, model)`: long rows, one per sample × variable × horizon (below) |
+| evaluation hooks | `predictions.py` | `metrics(rows)`: per model × variable × horizon |
+| runs | `runner.py` | `fit_run`: fit → save → **reload** → predict val; `predict_run`: any split of a saved run |
+
+`--splits auto` uses the plan's dates when the data cover them, otherwise pilot blocks. A run is
+written to `data/models/{model}/{run_id}/`:
+
+```
+model/                       saved model (model.json + model files)
+run.json                     config, splits, row counts, fit facts (chosen params, best epoch, ...), runtime and memory, machine, git commit, metrics
+predictions_{split}.parquet  prediction rows
+metrics_{split}.parquet      metrics
+```
+
+Runtime is wall time; memory is the process's peak RSS (since process start) and, for torch on
+CUDA, peak GPU memory.
+
+## Prediction rows
+
+| column | |
+|---|---|
+| `model`, `station_id`, `issue_time` | |
+| `variable`, `horizon_h` | `t2m` / `precip`, 1 / 6 / 12 / 24 |
+| `target_time` | `issue_time + horizon_h` |
+| `forecast` | raw MEPS at the target hour |
+| `pred_err` | predicted observed − forecast |
+| `corrected` | `forecast + pred_err`, precipitation clipped at 0 mm |
+| `err`, `observed` | actual error and observation (null if unknown or live) |
+
+Metrics compare `pred_err` with `err`: `mae`, `rmse`, the same for raw MEPS (`mae_raw`, `rmse_raw`),
+`skill = 1 − mae / mae_raw`; for precipitation also `mae_wet`/`rmse_wet` (observed or forecast
+> 0.1 mm) and `hit_rate` (rain/no-rain at 0.1 mm, corrected vs observed; `hit_rate_raw` for MEPS).
+
+## Models
+
+| model | inputs | notes |
+|---|---|---|
+| `raw` | — | predicts 0 |
+| `rolling_bias` | labels only | mean error of the same station, variable, horizon and UTC hour over the preceding 30 days, using only outcomes published by `t` (outcome of `u` at `+h` is usable when `u + h + 1 h ≤ t`, so +24 h uses days 2–30). Fallback: mean over all hours of those 30 days whose outcome is known, else 0. `explain()` says which was used. Rolls on through every split using the labels in the predicted rows; for live use pass the last 31 days with `with_history(table)` |
+| `xgboost` | `tabular_feature_columns` | one regressor per output; every `grid` entry is fitted with early stopping on validation and the best per output is kept (`fit_info.chosen` in `run.json`) |
+| `tabpfn` | `tabular_feature_columns` | one context per station × output = that station's training rows with a known label, newest `max_context` rows; saved as `contexts.parquet` + `contexts.json` (references). Needs the gated TabPFN-3.5 weights (accept the license once; TabPFN opens a browser or reads `TABPFN_TOKEN`) |
+| `lstm`, `transformer` | `seq` + head columns | same inputs, loss and loop; only the encoder differs. Sequence normalised + 15 present-flags (33 channels); head = table features not in the sequence (MEPS at targets, run, current error, station, time) + present-flags. Masked MSE on standardised targets, early stopping on validation, best epoch kept in `model.pt` with normalisation stats and column order |
+
+### TabPFN benchmark
+
+`fc-train tabpfn-bench` fits the station's context and predicts its validation rows twice: the first
+fit includes loading the weights, the second is the steady-state cost per context. It writes
+`data/models/tabpfn/bench-*.json` with context/query rows, times, peak GPU memory and
+`estimate_full_run_h` = 142 stations × 8 outputs × (fit + predict). Compare with the plan's ~20 s
+per fit at ~70k context / ~17k query rows; a pilot context is smaller, so scale accordingly.
