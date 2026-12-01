@@ -4,6 +4,7 @@
     uv run fc-train fit lstm --months 2025-03:2025-06 --param max_epochs=10 --param d_model=32
     uv run fc-train predict data/models/xgboost/<run_id> --split test --months 2025-03:2025-06
     uv run fc-train tabpfn-bench --months 2025-03:2025-06 --station 98230 --label err_t2m_1h
+    uv run fc-train tabpfn-download        # once: license + weights to data/tabpfn/
     uv run fc-train models
 """
 
@@ -94,6 +95,7 @@ def main() -> None:
     _data_args(p)
 
     sub.add_parser("models", help="list models and their config fields")
+    sub.add_parser("tabpfn-download", help="accept the TabPFN-3.5 license and download the weights to data/tabpfn/")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 
@@ -103,6 +105,12 @@ def main() -> None:
         for name in sorted(REGISTRY):
             cfg = model_class(name).Config()
             print(f"{name}: " + ", ".join(f"{fl.name}={getattr(cfg, fl.name)!r}" for fl in fields(cfg)))
+        return
+
+    if args.cmd == "tabpfn-download":
+        from forecast_correction.models.tabpfn_station import download_weights
+
+        print(f"TabPFN weights in {download_weights()}")
         return
 
     f, splits, data_args = _load(args)

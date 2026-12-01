@@ -15,8 +15,9 @@ reproduced without the feature files.
 prediction time and peak GPU memory, with the context and query row counts, and extrapolates to all
 stations x outputs, to check the plan's ~20 s per fit assumption.
 
-The weights are gated on Hugging Face: accept the TabPFN-3.5 license once (TabPFN opens a browser,
-or set ``TABPFN_TOKEN``) before the first run; they are cached in ``TABPFN_MODEL_CACHE_DIR``.
+The weights are gated on Hugging Face: ``fc-train tabpfn-download`` accepts the TabPFN-3.5 license
+once (TabPFN opens a browser, or reads ``TABPFN_TOKEN``) and stores them in ``data/tabpfn/``
+(``TABPFN_MODEL_CACHE_DIR`` overrides).
 """
 
 from __future__ import annotations
@@ -31,6 +32,7 @@ from typing import Any
 import numpy as np
 import polars as pl
 
+from forecast_correction.config import DATA_DIR
 from forecast_correction.features.builder import LABELS, Features
 from forecast_correction.models.base import (
     Config,
@@ -43,6 +45,8 @@ from forecast_correction.models.tabular import feature_columns, matrix
 
 # keep the built model in memory between fits instead of reloading the checkpoint per context
 os.environ.setdefault("TABPFN_MODEL_CACHE_SIZE", "1")
+# weights live next to the data (data/tabpfn/), so a local download is reused and can be uploaded to Modal
+os.environ.setdefault("TABPFN_MODEL_CACHE_DIR", str(DATA_DIR / "tabpfn"))
 
 N_STATIONS = 142  # plan §4, for the full-run estimate
 
@@ -180,3 +184,12 @@ class TabPFNStation(Model):
     def _load(self, path: Path) -> None:
         self.columns = json.loads((path / "columns.json").read_text())
         self.contexts = pl.read_parquet(path / "contexts.parquet")
+
+
+def download_weights(version: str = "v3.5-fast") -> str:
+    """Fetch the weights through TabPFN's own loader (license prompt on first use) by fitting a
+    tiny random context once; returns the cache directory."""
+    model = TabPFNStation(version=version, device="cpu", n_estimators=1)
+    rng = np.random.default_rng(0)
+    model.regressor().fit(rng.random((20, 3)), rng.random(20))
+    return os.environ["TABPFN_MODEL_CACHE_DIR"]
