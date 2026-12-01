@@ -308,3 +308,13 @@ def test_predict_run_gives_rolling_bias_the_days_before_the_split(fake_features,
     timing = record["evaluations"]["test"]["predict"]
     assert timing["ms_per_sample"] >= 0 and timing["live_hour_samples"] == 2
     assert record["fit"]["ms_per_train_sample"] >= 0
+
+
+def test_predicting_an_empty_split_says_so(fake_features, tmp_path):
+    from forecast_correction.models.runner import fit_run, predict_run
+
+    f = fake_features(n_stations=1, days=20)
+    t0 = f.table["issue_time"].min()
+    run_dir = fit_run("raw", f, Splits(train_end=t0 + 10 * D, val_end=t0 + 20 * D), out_root=tmp_path, run_id="r")
+    with pytest.raises(ValueError, match="no rows for split 'test'"):
+        predict_run(run_dir, f, "test")

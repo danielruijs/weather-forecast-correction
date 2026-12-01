@@ -144,6 +144,9 @@ def predict_run(run_dir: Path, features: Features, split: str, splits: Splits | 
     record = json.loads((run_dir / "run.json").read_text())
     splits = splits or Splits.from_json(record["splits"])
     f = select(features, splits, split, mask_labels=False)  # evaluation may use every known outcome
+    if not f.table.height:
+        lo, hi = splits.bounds(split)
+        raise ValueError(f"no rows for split {split!r} ({lo} … {hi}) in the loaded data; load the months it covers")
     model = load_model(run_dir / "model")
     result = evaluate(model, f, record["model"], run_dir, split, history_before(features, splits, split))
     record.setdefault("evaluations", {})[split] = result | {"data": describe(f), "splits": splits.to_json()}
