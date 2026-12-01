@@ -94,8 +94,8 @@ def concat(parts: Sequence[Features]) -> Features:
 
 def month_stems(first: str, last: str, features_dir: Path = FEATURES_DIR) -> list[Path]:
     """Stems of the monthly files ``YYYY-MM`` from ``first`` to ``last`` (inclusive) that exist."""
-    m = datetime.strptime(first, "%Y-%m")
-    end = datetime.strptime(last, "%Y-%m")
+    m = datetime.strptime(first, "%Y-%m").replace(tzinfo=UTC)
+    end = datetime.strptime(last, "%Y-%m").replace(tzinfo=UTC)
     stems = []
     while m <= end:
         stem = features_dir / f"{m:%Y-%m}"

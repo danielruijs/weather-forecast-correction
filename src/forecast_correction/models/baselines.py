@@ -18,8 +18,10 @@ from ``RollingBias.explain``.
 
 The "fit" only stores the labelled rows of the last 31 days of the training data as history; the
 labels inside the features being predicted are used too (under the rule above), as a live predictor
-would, so the baseline keeps rolling through the validation, calibration and test years. For live use
-(#13), give the history explicitly with ``with_history`` (features of the last 31 days with labels).
+would, so the baseline keeps rolling through the validation, calibration and test years. The runner
+replaces that history with the 31 days just before the predicted split (``set_history``), so the first
+day of a split is not predicted from history that is a year or more old. For live use (#13), give the
+history explicitly with ``with_history`` (features of the last 31 days with labels).
 """
 
 from __future__ import annotations
@@ -32,7 +34,13 @@ from typing import Any
 import numpy as np
 import polars as pl
 
-from forecast_correction.features.builder import HORIZONS, LABELS, OBS_DELAY_H, TARGET_VARS, Features
+from forecast_correction.features.builder import (
+    HORIZONS,
+    LABELS,
+    OBS_DELAY_H,
+    TARGET_VARS,
+    Features,
+)
 from forecast_correction.models.base import Config, Model
 
 WINDOW_DAYS = 30
@@ -70,6 +78,9 @@ class RollingBias(Model):
     def fit(self, train: Features, val: Features | None = None) -> dict[str, Any]:
         self.with_history(train.table)
         return {"history_rows": self.history.height}
+
+    def set_history(self, before: Features) -> None:
+        self.with_history(before.table)
 
     def with_history(self, table: pl.DataFrame) -> RollingBias:
         """Keep the labelled rows of the last ``window_days + 1`` days of ``table`` as history."""

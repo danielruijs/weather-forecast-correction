@@ -5,7 +5,7 @@ TabPFN-3.5-Fast (#8), LSTM (#9) and Transformer (#10). Inputs are the feature fi
 [`features/`](../features/README.md); outputs are the 8 errors in `LABELS` order.
 
 ```
-uv sync --all-extras                                               # xgboost is core; torch (deep) and tabpfn are extras
+uv sync
 uv run fc-train models                                             # models and their config fields
 uv run fc-train fit raw --example                                  # smoke run on the committed example
 uv run fc-train fit xgboost --months 2025-03:2025-06 --stations 98230,188790
@@ -38,8 +38,17 @@ predictions_{split}.parquet  prediction rows
 metrics_{split}.parquet      metrics
 ```
 
-Runtime is wall time; memory is the process's peak RSS (since process start) and, for torch on
-CUDA, peak GPU memory.
+**Timing** is recorded for every run, so models can be compared on cost as well as accuracy:
+
+| where in `run.json` | what |
+|---|---|
+| `fit.seconds`, `fit.ms_per_train_sample` | wall time of `fit` (tuning and early stopping included) |
+| `val.predict` / `evaluations.{split}.predict` | `seconds` and `ms_per_sample` for the whole split, and `live_hour_seconds` for one live hour (all stations at the split's last issue time, what the hourly predictor does) |
+| `*.peak_rss_mb`, `*.gpu_peak_mb` | peak process memory (since process start) and, for torch on CUDA, peak GPU memory |
+
+Before predicting a split, the runner gives the model the 31 days of rows just before it
+(`set_history`), so the rolling bias starts each split with a full 30-day window. Load the month
+before the split too (e.g. `--months` one month earlier), or the first days fall back to 0.
 
 ## Prediction rows
 
@@ -49,7 +58,7 @@ CUDA, peak GPU memory.
 | `variable`, `horizon_h` | `t2m` / `precip`, 1 / 6 / 12 / 24 |
 | `target_time` | `issue_time + horizon_h` |
 | `forecast` | raw MEPS at the target hour |
-| `pred_err` | predicted observed − forecast |
+| `pred_err` | predicted observed − forecast; null when the model has no prediction (e.g. TabPFN for a station without context) |
 | `corrected` | `forecast + pred_err`, precipitation clipped at 0 mm |
 | `err`, `observed` | actual error and observation (null if unknown or live) |
 

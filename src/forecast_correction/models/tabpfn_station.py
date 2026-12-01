@@ -32,7 +32,13 @@ import numpy as np
 import polars as pl
 
 from forecast_correction.features.builder import LABELS, Features
-from forecast_correction.models.base import Config, Model, gpu_peak_mb, peak_rss_mb, pick_device
+from forecast_correction.models.base import (
+    Config,
+    Model,
+    gpu_peak_mb,
+    peak_rss_mb,
+    pick_device,
+)
 from forecast_correction.models.tabular import feature_columns, matrix
 
 # keep the built model in memory between fits instead of reloading the checkpoint per context

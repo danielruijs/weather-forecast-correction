@@ -6,7 +6,12 @@ import numpy as np
 import polars as pl
 import pytest
 
-from forecast_correction.features.builder import HORIZONS, LABELS, SEQ_CHANNELS, Features
+from forecast_correction.features.builder import (
+    HORIZONS,
+    LABELS,
+    SEQ_CHANNELS,
+    Features,
+)
 from forecast_correction.models.data import EXAMPLE_STEM
 
 
