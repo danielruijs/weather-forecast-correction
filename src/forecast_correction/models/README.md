@@ -80,7 +80,13 @@ Metrics compare `pred_err` with `err`: `mae`, `rmse`, the same for raw MEPS (`ma
 ### TabPFN benchmark
 
 `fc-train tabpfn-bench` fits the station's context and predicts its validation rows twice: the first
-fit includes loading the weights, the second is the steady-state cost per context. It writes
+call includes building the model, the second is the steady-state cost per context. It writes
 `data/models/tabpfn/bench-*.json` with context/query rows, times, peak GPU memory and
 `estimate_full_run_h` = 142 stations × 8 outputs × (fit + predict). Compare with the plan's ~20 s
 per fit at ~70k context / ~17k query rows; a pilot context is smaller, so scale accordingly.
+
+Memory grows with context rows × feature columns (220) and with `n_estimators`: on CPU, 2.6k
+context rows took ~4.3 GB with `n_estimators=1` and each extra estimator added ~1.7 GB, so a
+16 GB laptop needs `--param n_estimators=1` and a few thousand context rows. `query_batch`
+(default 2048) bounds the rows predicted per forward pass. Run the benchmark on the Modal GPU
+before the full run.

@@ -58,6 +58,8 @@ class TabPFNConfig(Config):
     n_estimators: int = 8
     device: str = "auto"
     ignore_pretraining_limits: bool = True  # also allows > 1000 rows on CPU (slow; for local pilots)
+    memory_saving_mode: bool | str = "auto"  # True batches TabPFN's computations (needed on small CPU machines)
+    query_batch: int = 2048  # predict at most this many rows per forward pass, bounding peak memory
 
 
 class TabPFNStation(Model):
@@ -113,6 +115,7 @@ class TabPFNStation(Model):
                 n_estimators=c.n_estimators,
                 device=pick_device(c.device),
                 ignore_pretraining_limits=c.ignore_pretraining_limits,
+                memory_saving_mode=c.memory_saving_mode,
                 random_state=c.seed,
             )
         return self._regressor
@@ -127,7 +130,10 @@ class TabPFNStation(Model):
         t0 = time.perf_counter()
         reg.fit(matrix(ctx, self.columns), ctx[label].to_numpy().astype(np.float32))
         t1 = time.perf_counter()
-        pred = reg.predict(matrix(query, self.columns)).astype(np.float32)
+        X = matrix(query, self.columns)
+        b = self.config.query_batch
+        parts = [reg.predict(X[i : i + b]) for i in range(0, len(X), b)]
+        pred = np.concatenate(parts).astype(np.float32) if parts else np.zeros(0, np.float32)
         t2 = time.perf_counter()
         return pred, info | {"fit_s": round(t1 - t0, 3), "predict_s": round(t2 - t1, 3)}
 
@@ -146,8 +152,8 @@ class TabPFNStation(Model):
     # --- benchmark ---------------------------------------------------------------------------
 
     def benchmark(self, station_id: int, label: str, query: pl.DataFrame, repeats: int = 2) -> dict[str, Any]:
-        """Time one representative context. The first fit includes loading the weights; later fits
-        show the steady-state cost per context."""
+        """Time one representative context. ``construct_s`` and the first call include loading and
+        building the model; the last call is the steady-state cost per context."""
         t0 = time.perf_counter()
         self.regressor()
         construct_s = time.perf_counter() - t0
@@ -162,7 +168,7 @@ class TabPFNStation(Model):
             "context_rows": steady["context_rows"],
             "query_rows": steady["query_rows"],
             "construct_s": round(construct_s, 3),
-            "first_fit_s (incl. weight load)": runs[0]["fit_s"],
+            "first_call_s": round(runs[0]["fit_s"] + runs[0]["predict_s"], 3),  # includes building the model
             "fit_s": steady["fit_s"],
             "predict_s": steady["predict_s"],
             "peak_gpu_mb": gpu_peak_mb(),

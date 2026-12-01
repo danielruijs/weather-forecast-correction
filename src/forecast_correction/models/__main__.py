@@ -118,7 +118,8 @@ def main() -> None:
         run_dir = fit_run(args.model, f, splits, dict(args.param), args.out, args.run_id, data_args)
         print(run_dir)
     elif args.cmd == "predict":
-        print(predict_run(args.run_dir, f, args.split, splits if args.splits != "auto" else None))
+        predict_run(args.run_dir, f, args.split, splits if args.splits != "auto" else None)
+        print(args.run_dir / f"predictions_{args.split}.parquet")
     else:
         from forecast_correction.models.tabpfn_station import TabPFNStation
 
