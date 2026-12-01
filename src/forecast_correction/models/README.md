@@ -11,6 +11,7 @@ uv run fc-train fit raw --example                                  # smoke run o
 uv run fc-train fit xgboost --months 2025-03:2025-06 --stations 98230,188790
 uv run fc-train fit lstm --months 2025-03:2025-06 --param max_epochs=10
 uv run fc-train predict data/models/xgboost/<run_id> --split test --months 2025-03:2025-06
+uv run fc-train tabpfn-download                                    # once: accept the license, weights → data/tabpfn/
 uv run fc-train tabpfn-bench --months 2025-03:2025-06 --station 98230 --label err_t2m_1h
 uv run pytest                    # fast tests;  uv run pytest -m fit  trains every model on small synthetic data
 ```
