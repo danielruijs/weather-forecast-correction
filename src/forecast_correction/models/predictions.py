@@ -11,7 +11,7 @@ turns it into **long rows**, one per sample x variable x horizon:
 | ``horizon_h`` | 1, 6, 12 or 24 |
 | ``target_time`` | ``issue_time + horizon_h`` |
 | ``forecast`` | raw MEPS value at the target hour (``fc_{var}_{h}h``) |
-| ``pred_err`` | predicted error, observed − forecast |
+| ``pred_err`` | predicted error, observed − forecast; null when the model has no prediction |
 | ``corrected`` | ``forecast + pred_err``; precipitation is clipped at 0 mm |
 | ``err`` | actual error (the label), null when unknown or live |
 | ``observed`` | ``forecast + err``, null when unknown |
@@ -69,7 +69,7 @@ def to_predictions(f: Features, pred: np.ndarray, model: str) -> pl.DataFrame:
                 pl.lit(h, pl.Int8).alias("horizon_h"),
                 pl.col(f"target_time_{h}h").alias("target_time"),
                 pl.col(f"fc_{v}_{h}h").alias("forecast"),
-                pl.Series("pred_err", pred[:, j]),
+                pl.Series("pred_err", pred[:, j]).fill_nan(None),  # "no prediction" is null, never NaN
                 err.alias("err"),
             ).with_columns(corrected.alias("corrected"), (pl.col("forecast") + pl.col("err")).alias("observed"))
         )
@@ -78,8 +78,10 @@ def to_predictions(f: Features, pred: np.ndarray, model: str) -> pl.DataFrame:
 
 def metrics(pred: pl.DataFrame, by: tuple[str, ...] = ("model", "variable", "horizon_h")) -> pl.DataFrame:
     """MAE/RMSE of the predicted error, the same for raw MEPS (predicting 0), and for precipitation
-    the wet-hour MAE/RMSE and the rain/no-rain hit rate. Rows without a known error are skipped."""
-    p = pred.filter(pl.col("err").is_not_null() & pl.col("pred_err").is_not_null() & pl.col("forecast").is_not_null())
+    the wet-hour MAE/RMSE and the rain/no-rain hit rate. Rows without a known error or without a
+    prediction (null or NaN) are skipped; ``n`` says how many were scored."""
+    known = [pl.col(c).is_not_null() & pl.col(c).is_not_nan() for c in ("err", "pred_err", "forecast")]
+    p = pred.filter(pl.all_horizontal(known))
     resid = pl.col("err") - pl.col("pred_err")
     wet = (pl.col("observed") > WET_MM) | (pl.col("forecast") > WET_MM)
     rain_obs = pl.col("observed") > WET_MM

@@ -68,6 +68,10 @@ class Model(ABC):
     def predict(self, f: Features) -> np.ndarray:
         """``(n, 8)`` predicted errors in ``LABELS`` order; works without labels (live mode)."""
 
+    def set_history(self, before: Features) -> None:
+        """Give the model the rows just before the ones it will predict (labels included). Models
+        that need recent outcomes (the rolling bias) use them; the others ignore them."""
+
     @abstractmethod
     def _save(self, path: Path) -> None: ...
 

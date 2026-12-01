@@ -10,8 +10,20 @@ import pytest
 from forecast_correction.features.builder import LABELS, Features
 from forecast_correction.models.base import load_model, make_model
 from forecast_correction.models.baselines import RollingBias
-from forecast_correction.models.data import EXAMPLE_STEM, PLAN_SPLITS, Splits, concat, load_features, select, subset
-from forecast_correction.models.predictions import PREDICTION_SCHEMA, metrics, to_predictions
+from forecast_correction.models.data import (
+    EXAMPLE_STEM,
+    PLAN_SPLITS,
+    Splits,
+    concat,
+    load_features,
+    select,
+    subset,
+)
+from forecast_correction.models.predictions import (
+    PREDICTION_SCHEMA,
+    metrics,
+    to_predictions,
+)
 
 H = timedelta(hours=1)
 D = timedelta(days=1)
@@ -220,7 +232,7 @@ def test_cli_fit_and_predict_baselines_on_the_example(tmp_path):
     import sys
 
     def run(*args):
-        out = subprocess.run([sys.executable, "-m", "forecast_correction.models", *args], capture_output=True, text=True)
+        out = subprocess.run([sys.executable, "-m", "forecast_correction.models", *args], capture_output=True, text=True, check=False)
         assert out.returncode == 0, out.stderr
         return out.stdout
 
@@ -258,3 +270,41 @@ def test_tabpfn_predict_and_benchmark_plumbing(fake_features):
     assert {t["context_rows"] for t in model.timings if "skipped" not in t} == {50}
     bench = model.benchmark(1000, "err_t2m_1h", f.table.filter(pl.col("station_id") == 1000))
     assert bench["context_rows"] == 50 and bench["query_rows"] == 96 and bench["estimate_full_run_h"] >= 0
+
+
+def test_missing_predictions_do_not_poison_metrics():
+    """TabPFN predicts NaN for a station without context: those rows are null and skipped."""
+    f = Features.load(EXAMPLE_STEM)
+    pred = np.zeros((f.table.height, 8), np.float32)
+    pred[(f.table["station_id"] == 98230).to_numpy()] = np.nan
+    rows = to_predictions(f, pred, "x")
+    assert rows["pred_err"].is_nan().sum() == 0 and rows["pred_err"].null_count() == 8 * 24
+    m = metrics(rows)
+    assert m["mae"].is_finite().all() and m["rmse"].is_finite().all()
+    raw = metrics(to_predictions(subset(f, (f.table["station_id"] != 98230).to_numpy()), np.zeros((24, 8)), "x"))
+    np.testing.assert_allclose(m["mae"], raw["mae"])  # = scoring only the other station
+    # NaN that reaches metrics another way is skipped too
+    assert metrics(rows.with_columns(pl.col("pred_err").fill_null(float("nan"))))["mae"].is_finite().all()
+
+
+def test_predict_run_gives_rolling_bias_the_days_before_the_split(fake_features, tmp_path):
+    from forecast_correction.models.runner import fit_run, predict_run
+
+    f = fake_features(n_stations=2, days=80)
+    t0 = f.table["issue_time"].min()
+    splits = Splits(train_end=t0 + 20 * D, val_end=t0 + 40 * D, cal_end=t0 + 60 * D, test_end=t0 + 80 * D)
+    run_dir = fit_run("rolling_bias", f, splits, out_root=tmp_path, run_id="r")
+    predict_run(run_dir, f, "test")
+    rows = pl.read_parquet(run_dir / "predictions_test.parquet")
+    # same as rolling over the whole series: the test year does not start from stale history
+    full = to_predictions(f, RollingBias().predict(f), "rolling_bias")
+    want = rows.select("station_id", "issue_time", "variable", "horizon_h").join(
+        full, on=["station_id", "issue_time", "variable", "horizon_h"], how="left"
+    )
+    np.testing.assert_allclose(rows["pred_err"], want["pred_err"], atol=1e-5)
+    first = rows.filter(pl.col("issue_time") == splits.cal_end)
+    assert (first["pred_err"] != 0).all()
+    record = __import__("json").loads((run_dir / "run.json").read_text())
+    timing = record["evaluations"]["test"]["predict"]
+    assert timing["ms_per_sample"] >= 0 and timing["live_hour_samples"] == 2
+    assert record["fit"]["ms_per_train_sample"] >= 0

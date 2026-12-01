@@ -14,17 +14,22 @@ from __future__ import annotations
 import json
 import logging
 import subprocess
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import polars as pl
 
 from forecast_correction.config import DATA_DIR, PROJECT_ROOT
 from forecast_correction.features.builder import LABELS, Features
 from forecast_correction.models.base import load_model, machine, make_model, measure
-from forecast_correction.models.data import Splits, describe, select
-from forecast_correction.models.predictions import metrics, summary_table, to_predictions
+from forecast_correction.models.data import Splits, describe, select, subset
+from forecast_correction.models.predictions import (
+    metrics,
+    summary_table,
+    to_predictions,
+)
 
 log = logging.getLogger(__name__)
 MODELS_DIR = DATA_DIR / "models"
@@ -39,16 +44,50 @@ def git_commit() -> str | None:
         return None
 
 
-def evaluate(model, f: Features, name: str, run_dir: Path, split: str) -> dict[str, Any]:
-    """Predict ``f``, write the prediction rows and metrics for ``split``; returns metric rows."""
+HISTORY_DAYS = 31  # rolling bias: 30-day window + the +24 h horizon
+
+
+def history_before(features: Features, splits: Splits, split: str) -> Features:
+    """The ``HISTORY_DAYS`` of rows just before ``split`` starts, labels unmasked: outcomes a live
+    system would know by then, or learn during the split. Each model's own rules decide which of
+    them it may use at each issue time."""
+    lo, _ = splits.bounds(split)
+    t = features.table["issue_time"]
+    if lo is None:
+        return subset(features, np.zeros(len(t), bool))
+    return subset(features, ((t < lo) & (t >= lo - timedelta(days=HISTORY_DAYS))).to_numpy())
+
+
+def evaluate(model, f: Features, name: str, run_dir: Path, split: str, history: Features | None = None) -> dict[str, Any]:
+    """Predict ``f``, write the prediction rows and metrics for ``split``; returns timings and
+    metric rows. Timings: the whole split, per sample, and one live hour (all stations at the
+    split's last issue time, what the hourly predictor does)."""
+    if history is not None:
+        if not history.table.height and hasattr(model, "with_history"):
+            log.warning("no rows before %s were loaded: %s starts without history (load the month before)", split, name)
+        model.set_history(history)
     with measure() as m:
         pred = model.predict(f)
+    last = (f.table["issue_time"] == f.table["issue_time"].max()).to_numpy()
+    with measure() as live:
+        model.predict(subset(f, last))
+    timing = {
+        **m,
+        "samples": f.table.height,
+        "ms_per_sample": round(1000 * m["seconds"] / max(f.table.height, 1), 4),
+        "live_hour_seconds": live["seconds"],
+        "live_hour_samples": int(last.sum()),
+    }
     rows = to_predictions(f, pred, name)
     rows.write_parquet(run_dir / f"predictions_{split}.parquet")
     met = metrics(rows)
     met.write_parquet(run_dir / f"metrics_{split}.parquet")
-    log.info("%s on %s (%d samples, %.1f s):\n%s", name, split, f.table.height, m["seconds"], summary_table(met))
-    return {"predict": m, "metrics": met.to_dicts()}
+    log.info(
+        "%s on %s: %d samples in %.2f s (%.3f ms/sample; one live hour of %d stations %.2f s)\n%s",
+        name, split, f.table.height, m["seconds"], timing["ms_per_sample"], timing["live_hour_samples"],
+        live["seconds"], summary_table(met),
+    )
+    return {"predict": timing, "metrics": met.to_dicts()}
 
 
 def fit_run(
@@ -77,6 +116,8 @@ def fit_run(
     model.save(run_dir / "model")
     reloaded = load_model(run_dir / "model")
 
+    train_rows = train.table.height
+    fit_m |= {"train_samples": train_rows, "ms_per_train_sample": round(1000 * fit_m["seconds"] / train_rows, 4)}
     record: dict[str, Any] = {
         "model": model_name,
         "run_id": run_id,
@@ -91,7 +132,9 @@ def fit_run(
         "machine": machine(),
     }
     if val.table.height:
-        record["val"] = evaluate(reloaded, val, model_name, run_dir, "val")
+        # scored on every known outcome; the history is the 31 days before validation
+        val_all = select(features, splits, "val", mask_labels=False)
+        record["val"] = evaluate(reloaded, val_all, model_name, run_dir, "val", history_before(features, splits, "val"))
     (run_dir / "run.json").write_text(json.dumps(record, indent=2, default=str))
     return run_dir
 
@@ -102,7 +145,7 @@ def predict_run(run_dir: Path, features: Features, split: str, splits: Splits | 
     splits = splits or Splits.from_json(record["splits"])
     f = select(features, splits, split, mask_labels=False)  # evaluation may use every known outcome
     model = load_model(run_dir / "model")
-    result = evaluate(model, f, record["model"], run_dir, split)
+    result = evaluate(model, f, record["model"], run_dir, split, history_before(features, splits, split))
     record.setdefault("evaluations", {})[split] = result | {"data": describe(f), "splits": splits.to_json()}
     (run_dir / "run.json").write_text(json.dumps(record, indent=2, default=str))
     return pl.read_parquet(run_dir / f"metrics_{split}.parquet")

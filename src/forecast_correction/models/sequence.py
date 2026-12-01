@@ -30,7 +30,12 @@ from typing import Any
 import numpy as np
 import polars as pl
 
-from forecast_correction.features.builder import LABELS, SEQ_CHANNELS, Features, tabular_feature_columns
+from forecast_correction.features.builder import (
+    LABELS,
+    SEQ_CHANNELS,
+    Features,
+    tabular_feature_columns,
+)
 from forecast_correction.models.base import Config, Model, pick_device
 from forecast_correction.models.tabular import matrix
 
