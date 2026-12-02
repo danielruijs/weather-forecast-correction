@@ -21,12 +21,15 @@ Metrics compare ``pred_err`` with ``err`` (the plan's "MAE against the actual er
 
 from __future__ import annotations
 
+import math
+
 import numpy as np
 import polars as pl
 
 from forecast_correction.features.builder import HORIZONS, LABELS, TARGET_VARS, Features
 
 WET_MM = 0.1  # an hour is wet when observed or forecast precipitation exceeds this (plan §8)
+COVERAGE = 0.9  # target coverage of the split-conformal intervals (plan §8)
 
 PREDICTION_SCHEMA = {
     "model": pl.String,
@@ -79,7 +82,16 @@ def to_predictions(f: Features, pred: np.ndarray, model: str) -> pl.DataFrame:
 def metrics(pred: pl.DataFrame, by: tuple[str, ...] = ("model", "variable", "horizon_h")) -> pl.DataFrame:
     """MAE/RMSE of the predicted error, the same for raw MEPS (predicting 0), and for precipitation
     the wet-hour MAE/RMSE and the rain/no-rain hit rate. Rows without a known error or without a
-    prediction (null or NaN) are skipped; ``n`` says how many were scored."""
+    prediction (null or NaN) are skipped; ``n`` says how many were scored.
+
+    - wet hour: observed or raw MEPS precipitation > ``WET_MM``; the same hours for every model, so
+      ``mae_wet`` and ``mae_wet_raw`` are comparable. ``n_wet`` is the denominator.
+    - ``hit_rate``: share of all ``n`` scored hours where "rain" (> ``WET_MM``) in the corrected
+      forecast agrees with the observation, i.e. (hits + correct dry hours) / n.
+    - a group with no wet hours gets null ``mae_wet``/``rmse_wet``, never 0 or NaN.
+    - when the rows have ``lower``/``upper`` (``add_intervals``): ``coverage`` = share of hours whose
+      observation lies inside, ``width`` = mean upper − lower.
+    """
     known = [pl.col(c).is_not_null() & pl.col(c).is_not_nan() for c in ("err", "pred_err", "forecast")]
     p = pred.filter(pl.all_horizontal(known))
     resid = pl.col("err") - pl.col("pred_err")
@@ -99,6 +111,14 @@ def metrics(pred: pl.DataFrame, by: tuple[str, ...] = ("model", "variable", "hor
             mae_wet_raw=pl.col("err").abs().filter(wet).mean(),
             hit_rate=((pl.col("corrected") > WET_MM) == rain_obs).mean(),
             hit_rate_raw=((pl.col("forecast") > WET_MM) == rain_obs).mean(),
+            **(
+                {
+                    "coverage": ((pl.col("observed") >= pl.col("lower")) & (pl.col("observed") <= pl.col("upper"))).mean(),
+                    "width": (pl.col("upper") - pl.col("lower")).mean(),
+                }
+                if {"lower", "upper"} <= set(p.columns)
+                else {}
+            ),
         )
         .with_columns(skill=1 - pl.col("mae") / pl.col("mae_raw"))
         .sort(by)
@@ -110,8 +130,70 @@ def metrics(pred: pl.DataFrame, by: tuple[str, ...] = ("model", "variable", "hor
     return out
 
 
+def fit_intervals(cal: pl.DataFrame, coverage: float = COVERAGE) -> pl.DataFrame:
+    """Split-conformal half-width ``q`` per model x variable x horizon from calibration rows: the
+    ceil((n + 1) * coverage)-th smallest |err − pred_err| over the n scored rows. ``q`` is inf when
+    n is too small for that rank (so the interval is honest rather than too narrow)."""
+    if not 0 < coverage < 1:
+        raise ValueError(f"coverage must be between 0 and 1, got {coverage}")
+    p = cal.filter(pl.all_horizontal(pl.col(c).is_not_null() & pl.col(c).is_not_nan() for c in ("err", "pred_err")))
+    out = []
+    for model in p["model"].unique().sort():
+        for v, h in OUTPUTS:
+            s = p.filter((pl.col("model") == model) & (pl.col("variable") == v) & (pl.col("horizon_h") == h))
+            score = (s["err"] - s["pred_err"]).abs().to_numpy()
+            n = len(score)
+            k = math.ceil(round((n + 1) * coverage, 9))  # round: (9 + 1) * 0.9 must be 9, not 9.000000000000002
+            q = float(np.partition(score, k - 1)[k - 1]) if k <= n else math.inf
+            out.append({"model": model, "variable": v, "horizon_h": h, "n": n, "q": q})
+    return pl.DataFrame(out, schema={"model": pl.String, "variable": pl.String, "horizon_h": pl.Int8, "n": pl.Int64, "q": pl.Float64})
+
+
+def add_intervals(pred: pl.DataFrame, q: pl.DataFrame) -> pl.DataFrame:
+    """Add ``lower``/``upper``: forecast + pred_err ± q. Centred on the unclipped correction (what
+    ``q`` was fitted on); precipitation's lower bound is clipped at 0, which cannot exclude an
+    observation, so coverage is kept. Null where the model has no prediction or no ``q``."""
+    centre = pl.col("forecast") + pl.col("pred_err")
+    lower = centre - pl.col("q")
+    return (
+        pred.join(q.select("model", "variable", "horizon_h", "q"), on=["model", "variable", "horizon_h"], how="left")
+        .with_columns(
+            pl.when(pl.col("variable") == "precip").then(lower.clip(lower_bound=0.0)).otherwise(lower).cast(pl.Float32).alias("lower"),
+            (centre + pl.col("q")).cast(pl.Float32).alias("upper"),
+        )
+        .drop("q")
+    )
+
+
+def rank_models(val: pl.DataFrame) -> pl.DataFrame:
+    """The model selection rule (plan §6), applied to **validation** rows of every candidate only.
+
+    Rows are scored only where every model has a prediction and the error is known, so all models
+    face the same hours (e.g. stations TabPFN has no context for are dropped for everyone). Score =
+    mean RMSE skill (1 − RMSE / raw MEPS RMSE) over the 8 outputs, each weighted equally, so °C and
+    mm/h are comparable. RMSE, not MAE, because MAE on mostly-dry hours rewards predicting no rain.
+    The first row is the winner."""
+    key = ["station_id", "issue_time", "variable", "horizon_h"]
+    known = pl.all_horizontal(pl.col(c).is_not_null() & pl.col(c).is_not_nan() for c in ("err", "pred_err", "forecast"))
+    if val.select("model", *key).is_duplicated().any():
+        raise ValueError("duplicate prediction rows (the same model and hour more than once)")
+    p = val.filter(known)
+    common = p.filter(pl.col("model").n_unique().over(key) == val["model"].n_unique())
+    if common.is_empty():
+        raise ValueError("no hour where every model has a prediction; check models without predictions")
+    ranked = (
+        metrics(common)
+        .group_by("model")
+        .agg(score=(1 - pl.col("rmse") / pl.col("rmse_raw")).mean(), outputs=pl.len(), n=pl.col("n").sum())
+        .sort("score", "model", descending=[True, False])
+    )
+    if not ranked["score"].is_finite().all():
+        raise ValueError("score is not finite: raw MEPS has zero error on every common hour of some output")
+    return ranked
+
+
 def summary_table(m: pl.DataFrame) -> str:
     """Compact text view of ``metrics`` for logs."""
-    cols = [c for c in ("model", "variable", "horizon_h", "n", "mae", "mae_raw", "skill", "mae_wet", "hit_rate") if c in m.columns]
+    cols = [c for c in ("model", "variable", "horizon_h", "n", "mae", "mae_raw", "skill", "mae_wet", "hit_rate", "coverage", "width") if c in m.columns]
     with pl.Config(tbl_rows=100, tbl_cols=20, float_precision=3, tbl_hide_dataframe_shape=True):
         return str(m.select(cols))
