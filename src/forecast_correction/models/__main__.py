@@ -3,6 +3,9 @@
     uv run fc-train fit xgboost --months 2025-03:2025-06 --stations 98230,188790
     uv run fc-train fit lstm --months 2025-03:2025-06 --param max_epochs=10 --param d_model=32
     uv run fc-train predict data/models/xgboost/<run_id> --split test --months 2025-03:2025-06
+    uv run fc-train compare data/models/raw/<run_id> data/models/xgboost/<run_id> ...   # freeze the winner
+    uv run fc-train refit data/models/comparison/<id>/selection.json --months 2016-01:2024-11
+    uv run fc-train calibrate data/models/<winner>/<refit_id> --months 2024-10:2025-11
     uv run fc-train tabpfn-bench --months 2025-03:2025-06 --station 98230 --label err_t2m_1h
     uv run fc-train tabpfn-download        # once: license + weights to data/tabpfn/
     uv run fc-train models
@@ -28,7 +31,15 @@ from forecast_correction.models.data import (
     month_stems,
     select,
 )
-from forecast_correction.models.runner import MODELS_DIR, fit_run, predict_run
+from forecast_correction.models.runner import (
+    COMPARISONS_DIR,
+    MODELS_DIR,
+    calibrate_run,
+    compare_runs,
+    fit_run,
+    predict_run,
+    refit_winner,
+)
 
 
 def _param(s: str) -> tuple[str, Any]:
@@ -87,6 +98,19 @@ def main() -> None:
     p.add_argument("--split", choices=("train", "val", "cal", "test"), default="val")
     _data_args(p)
 
+    p = sub.add_parser("compare", help="rank candidate runs on validation and freeze the winner (selection.json)")
+    p.add_argument("run_dirs", type=Path, nargs="+")
+    p.add_argument("--out", type=Path, default=COMPARISONS_DIR)
+
+    p = sub.add_parser("refit", help="refit the frozen winner of a selection.json on train + validation")
+    p.add_argument("selection", type=Path)
+    p.add_argument("--out", type=Path, default=MODELS_DIR)
+    _data_args(p)
+
+    p = sub.add_parser("calibrate", help="fit 90%% intervals on the calibration split and write bundle.json")
+    p.add_argument("run_dir", type=Path)
+    _data_args(p)
+
     p = sub.add_parser("tabpfn-bench", help="time one TabPFN context and estimate the full run")
     p.add_argument("--station", type=int, required=True)
     p.add_argument("--label", choices=LABELS, default=LABELS[0])
@@ -113,8 +137,16 @@ def main() -> None:
         print(f"TabPFN weights in {download_weights()}")
         return
 
-    f, splits, data_args = _load(args)
-    if args.cmd == "fit":
+    if args.cmd == "compare":
+        print(compare_runs(args.run_dirs, args.out))
+        return
+
+    f, splits, data_args = _load(args)  # refit and calibrate use the splits of their selection / run
+    if args.cmd == "refit":
+        print(refit_winner(args.selection, f, args.out, data_args))
+    elif args.cmd == "calibrate":
+        print(calibrate_run(args.run_dir, f))
+    elif args.cmd == "fit":
         run_dir = fit_run(args.model, f, splits, dict(args.param), args.out, args.run_id, data_args)
         print(run_dir)
     elif args.cmd == "predict":

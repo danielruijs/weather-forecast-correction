@@ -68,6 +68,12 @@ class Model(ABC):
     def predict(self, f: Features) -> np.ndarray:
         """``(n, 8)`` predicted errors in ``LABELS`` order; works without labels (live mode)."""
 
+    @classmethod
+    def refit_config(cls, fit_info: dict[str, Any]) -> dict[str, Any]:
+        """Config overrides that refit the model on train + validation (no validation left) with
+        what ``fit`` chose on validation, e.g. the number of trees or epochs. Default: none."""
+        return {}
+
     def set_history(self, before: Features) -> None:
         """Give the model the rows just before the ones it will predict (labels included). Models
         that need recent outcomes (the rolling bias) use them; the others ignore them."""

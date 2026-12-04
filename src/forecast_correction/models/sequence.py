@@ -172,6 +172,11 @@ class SequenceModel(Model):
         y = f.table.select(pl.col(LABELS).cast(pl.Float32)).to_numpy()
         return ((y - np.asarray(self.norm.y_mean, np.float32)) / np.asarray(self.norm.y_std, np.float32)).astype(np.float32)
 
+    @classmethod
+    def refit_config(cls, fit_info: dict[str, Any]) -> dict[str, Any]:
+        # train as many epochs as early stopping chose; the learning-rate schedule has no validation to react to
+        return {"max_epochs": fit_info["best_epoch"] + 1}
+
     def fit(self, train: Features, val: Features | None = None) -> dict[str, Any]:
         import torch
 
