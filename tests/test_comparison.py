@@ -1,0 +1,73 @@
+"""Model comparison flow (#12): compare → refit → calibrate → predict test, on small fake data."""
+
+import json
+from datetime import timedelta
+
+import polars as pl
+import pytest
+
+from forecast_correction.models.data import Splits
+from forecast_correction.models.runner import (
+    calibrate_run,
+    compare_runs,
+    fit_run,
+    predict_run,
+    refit_winner,
+)
+
+D = timedelta(days=1)
+XGB = {"n_estimators": 50, "grid": [{"max_depth": 2, "learning_rate": 0.3}], "n_jobs": 2}
+
+
+def test_compare_refit_calibrate_and_test(fake_features, tmp_path):
+    f = fake_features(n_stations=2, days=80)
+    t0 = f.table["issue_time"].min()
+    splits = Splits(train_end=t0 + 20 * D, val_end=t0 + 40 * D, cal_end=t0 + 60 * D, test_end=t0 + 80 * D)
+    runs = [
+        fit_run(m, f, splits, p, out_root=tmp_path, run_id="r")
+        for m, p in (("raw", {}), ("rolling_bias", {}), ("xgboost", XGB))
+    ]
+
+    sel_path = compare_runs(runs, tmp_path / "comparison", "c")
+    sel = json.loads(sel_path.read_text())
+    assert sel["ranking"][0]["model"] == sel["winner"]
+    assert set(sel["candidates"]) == {"raw", "rolling_bias", "xgboost"}
+
+    # refit whatever won on train + validation, then calibrate and score the test split
+    refit = refit_winner(sel_path, f, tmp_path / "refit")
+    record = json.loads((refit / "run.json").read_text())
+    assert Splits.from_json(record["splits"]).train_end == splits.val_end and "val" not in record
+
+    bundle = json.loads(calibrate_run(refit, f).read_text())
+    assert bundle["model"] == sel["winner"] and len(bundle["intervals"]) == 8
+    assert bundle["training_cutoff"] == (splits.val_end - timedelta(hours=1)).isoformat()
+
+    predict_run(refit, f, "test")
+    rows = pl.read_parquet(refit / "predictions_test.parquet")
+    known = rows.filter(pl.col("forecast").is_not_null() & pl.col("pred_err").is_not_null())
+    assert known["lower"].is_not_null().all() and (known["lower"] <= known["upper"]).all()
+    assert pl.read_parquet(refit / "metrics_test.parquet")["coverage"].is_not_null().all()
+
+
+def test_compare_refuses_runs_on_different_splits(fake_features, tmp_path):
+    f = fake_features(n_stations=2, days=40)
+    t0 = f.table["issue_time"].min()
+    a = fit_run("raw", f, Splits(train_end=t0 + 20 * D, val_end=t0 + 40 * D), out_root=tmp_path, run_id="a")
+    b = fit_run("rolling_bias", f, Splits(train_end=t0 + 25 * D, val_end=t0 + 40 * D), out_root=tmp_path, run_id="b")
+    with pytest.raises(ValueError, match="different splits"):
+        compare_runs([a, b], tmp_path / "comparison")
+
+
+def test_xgboost_refit_keeps_the_trees_chosen_on_validation(fake_features):
+    from forecast_correction.models.data import select
+    from forecast_correction.models.xgb import XGBoostModel
+
+    f = fake_features(n_stations=2, days=40)
+    t0 = f.table["issue_time"].min()
+    splits = Splits(train_end=t0 + 20 * D, val_end=t0 + 40 * D)
+    info = XGBoostModel(**XGB).fit(select(f, splits, "train"), select(f, splits, "val"))
+    refit = XGBoostModel(**XGB, **XGBoostModel.refit_config(info))
+    refit.fit(select(f, Splits(train_end=t0 + 40 * D, val_end=t0 + 40 * D), "train"), None)
+    for label, chosen in info["chosen"].items():
+        if chosen["best_iteration"] is not None:
+            assert refit.boosters[label].get_booster().num_boosted_rounds() == chosen["best_iteration"] + 1

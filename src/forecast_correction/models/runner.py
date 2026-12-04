@@ -1,5 +1,6 @@
-"""Fit, save, reload and evaluate one model on the chronological splits; the building block for the
-experiment runner (#12).
+"""Fit, save, reload and evaluate one model on the chronological splits, and the model comparison
+(#12): ``compare_runs`` freezes the validation winner, ``refit_winner`` refits it on train +
+validation, ``calibrate_run`` fits its 90 % intervals on the calibration year and writes the bundle.
 
 A run directory ``data/models/{model}/{run_id}/`` holds::
 
@@ -7,6 +8,8 @@ A run directory ``data/models/{model}/{run_id}/`` holds::
     run.json                     config, splits, data description, fit facts, runtime/memory, metrics
     predictions_{split}.parquet  common prediction rows (see predictions.py)
     metrics_{split}.parquet      metrics per variable x horizon
+    intervals.parquet            calibrated runs: conformal half-width q per output (added to every later prediction)
+    bundle.json                  calibrated runs: what is published (version, training cutoff, feature order, intervals)
 """
 
 from __future__ import annotations
@@ -14,6 +17,7 @@ from __future__ import annotations
 import json
 import logging
 import subprocess
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -23,16 +27,27 @@ import polars as pl
 
 from forecast_correction.config import DATA_DIR, PROJECT_ROOT
 from forecast_correction.features.builder import LABELS, Features
-from forecast_correction.models.base import load_model, machine, make_model, measure
-from forecast_correction.models.data import Splits, describe, select, subset
+from forecast_correction.models.base import (
+    load_model,
+    machine,
+    make_model,
+    measure,
+    model_class,
+)
+from forecast_correction.models.data import H, Splits, describe, select, subset
 from forecast_correction.models.predictions import (
+    COVERAGE,
+    add_intervals,
+    fit_intervals,
     metrics,
+    rank_models,
     summary_table,
     to_predictions,
 )
 
 log = logging.getLogger(__name__)
 MODELS_DIR = DATA_DIR / "models"
+COMPARISONS_DIR = MODELS_DIR / "comparison"
 
 
 def git_commit() -> str | None:
@@ -79,6 +94,8 @@ def evaluate(model, f: Features, name: str, run_dir: Path, split: str, history: 
         "live_hour_samples": int(last.sum()),
     }
     rows = to_predictions(f, pred, name)
+    if (run_dir / "intervals.parquet").exists():
+        rows = add_intervals(rows, pl.read_parquet(run_dir / "intervals.parquet"))
     rows.write_parquet(run_dir / f"predictions_{split}.parquet")
     met = metrics(rows)
     met.write_parquet(run_dir / f"metrics_{split}.parquet")
@@ -152,3 +169,82 @@ def predict_run(run_dir: Path, features: Features, split: str, splits: Splits | 
     record.setdefault("evaluations", {})[split] = result | {"data": describe(f), "splits": splits.to_json()}
     (run_dir / "run.json").write_text(json.dumps(record, indent=2, default=str))
     return pl.read_parquet(run_dir / f"metrics_{split}.parquet")
+
+
+# --- model comparison (#12) -------------------------------------------------------------------
+
+
+def _record(run_dir: Path) -> dict[str, Any]:
+    return json.loads((run_dir / "run.json").read_text())
+
+
+def compare_runs(run_dirs: list[Path], out_root: Path = COMPARISONS_DIR, comparison_id: str | None = None) -> Path:
+    """Rank the candidate runs on their validation predictions (``rank_models``) and freeze the
+    choice in ``{out_root}/{id}/selection.json``. One run per model, all on the same splits.
+    Returns the path of ``selection.json``."""
+    records = {d: _record(d) for d in run_dirs}
+    names = [r["model"] for r in records.values()]
+    if len(set(names)) != len(names):
+        raise ValueError(f"one run per model, got {sorted(names)}")
+    if len({json.dumps(r["splits"], sort_keys=True) for r in records.values()}) != 1:
+        raise ValueError("the runs use different splits; fit every candidate on the same ones")
+    missing = [str(d) for d in run_dirs if not (d / "predictions_val.parquet").exists()]
+    if missing:
+        raise ValueError(f"no validation predictions in {missing}")
+    ranking = rank_models(pl.concat([pl.read_parquet(d / "predictions_val.parquet") for d in run_dirs]))
+    out = out_root / (comparison_id or datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ"))
+    out.mkdir(parents=True, exist_ok=False)
+    selection = {
+        "created": datetime.now(UTC).isoformat(),
+        "git_commit": git_commit(),
+        "rule": "rank_models: mean RMSE skill over the 8 outputs on validation hours every model predicts",
+        "splits": next(iter(records.values()))["splits"],
+        "candidates": {r["model"]: str(d) for d, r in records.items()},
+        "ranking": ranking.to_dicts(),
+        "winner": ranking["model"][0],
+    }
+    path = out / "selection.json"
+    path.write_text(json.dumps(selection, indent=2, default=str))
+    with pl.Config(tbl_rows=20, float_precision=4, tbl_hide_dataframe_shape=True):
+        log.info("validation ranking (winner %s):\n%s", selection["winner"], ranking)
+    return path
+
+
+def refit_winner(selection: Path, features: Features, out_root: Path = MODELS_DIR, data_args: dict[str, Any] | None = None) -> Path:
+    """Refit the frozen winner on train + validation with its own config and what it chose on
+    validation (``refit_config``). Returns the new run directory."""
+    sel = json.loads(selection.read_text())
+    winner = sel["winner"]
+    params: dict[str, Any] = {}
+    if winner in sel["candidates"]:  # raw MEPS may win without being a candidate run
+        rec = _record(Path(sel["candidates"][winner]))
+        params = rec["config"] | model_class(winner).refit_config(rec["fit_info"])
+    splits = Splits.from_json(sel["splits"])
+    refit_splits = replace(splits, train_end=splits.val_end)  # empty validation split
+    return fit_run(winner, features, refit_splits, params, out_root, data_args={**(data_args or {}), "selection": str(selection)})
+
+
+def calibrate_run(run_dir: Path, features: Features, coverage: float = COVERAGE) -> Path:
+    """Predict the calibration split, fit the conformal half-widths (``intervals.parquet``, added to
+    every later prediction of this run) and write ``bundle.json``: model version, training cutoff,
+    feature order and intervals together. Returns the bundle path."""
+    predict_run(run_dir, features, "cal")
+    q = fit_intervals(pl.read_parquet(run_dir / "predictions_cal.parquet"), coverage)
+    q.write_parquet(run_dir / "intervals.parquet")
+    record = _record(run_dir)
+    model = load_model(run_dir / "model")
+    bundle = {
+        "model": record["model"],
+        "version": record["run_id"],
+        "git_commit": record["git_commit"],
+        "training_cutoff": (Splits.from_json(record["splits"]).train_end - H).isoformat(),  # last issue hour trained on
+        "labels": record["labels"],
+        "feature_order": getattr(model, "columns", None) or getattr(model, "head_cols", None),
+        "coverage": coverage,
+        "intervals": q.to_dicts(),
+        "calibration": record["evaluations"]["cal"]["data"],
+    }
+    path = run_dir / "bundle.json"
+    path.write_text(json.dumps(bundle, indent=2, default=str))
+    log.info("intervals (coverage %.2f):\n%s", coverage, q)
+    return path

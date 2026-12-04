@@ -88,7 +88,31 @@ A group with no wet hours gets null wet metrics.
 **Intervals** (split conformal): `fit_intervals(cal_rows)` gives `q` per model × output as the
 ⌈(n + 1) · 0.9⌉-th smallest |err − pred_err| on the calibration year. If n is too small for that
 rank, `q` is inf. `add_intervals(rows, q)` sets `lower`/`upper` = forecast + pred_err ± q, with
-precipitation's lower bound clipped at 0. `metrics` then also reports `coverage` and mean `width`.
+precipitation's bounds clipped at 0. `metrics` then also reports `coverage` and mean `width`.
+
+### Comparison flow (#12)
+
+```
+# 1. every candidate on the plan splits (train → 2023-11-22, validation year); one run per model
+uv run fc-train fit raw --months 2015-12:2024-11
+uv run fc-train fit xgboost --months 2015-12:2024-11          # ... rolling_bias, tabpfn, lstm, transformer
+# 2. rank on validation and freeze the winner → data/models/comparison/<id>/selection.json
+uv run fc-train compare data/models/raw/<run_id> data/models/xgboost/<run_id> ...
+# 3. refit the winner on train + validation (→ new run with an empty validation split)
+uv run fc-train refit data/models/comparison/<id>/selection.json --months 2015-12:2024-11
+# 4. calibrate: predict the calibration year, fit the intervals, write bundle.json
+uv run fc-train calibrate data/models/<winner>/<refit_id> --months 2024-10:2025-11
+# 5. score the test year: the refit winner (with intervals) and every candidate run
+uv run fc-train predict data/models/<winner>/<refit_id> --split test --months 2025-10:2026-11
+```
+
+`selection.json` holds the splits, candidate runs, full validation ranking and the winner; it is
+written before any test prediction exists. The refit reuses the winner's config plus what it chose
+on validation (`refit_config`: XGBoost's params and tree count per output, the sequence models'
+best epoch; TabPFN and the baselines just use the longer history). After `calibrate`, every
+prediction of that run gets `lower`/`upper` and its metrics `coverage`/`width`. `bundle.json` is
+what gets published: model, version (run id), git commit, training cutoff, feature order and the
+interval half-widths.
 
 ## Models
 
