@@ -152,16 +152,17 @@ def fit_intervals(cal: pl.DataFrame, coverage: float = COVERAGE) -> pl.DataFrame
 
 def add_intervals(pred: pl.DataFrame, q: pl.DataFrame) -> pl.DataFrame:
     """Add ``lower``/``upper``: forecast + pred_err ± q. Centred on the unclipped correction (what
-    ``q`` was fitted on); precipitation's lower bound is clipped at 0, which cannot exclude an
-    observation, so coverage is kept. Null where the model has no prediction or no ``q``."""
+    ``q`` was fitted on); precipitation's bounds are clipped at 0 (both, so the interval never
+    inverts), which cannot exclude an observation, so coverage is kept. Null where the model has no
+    prediction or no ``q``."""
     centre = pl.col("forecast") + pl.col("pred_err")
-    lower = centre - pl.col("q")
+
+    def bound(b: pl.Expr) -> pl.Expr:
+        return pl.when(pl.col("variable") == "precip").then(b.clip(lower_bound=0.0)).otherwise(b).cast(pl.Float32)
+
     return (
         pred.join(q.select("model", "variable", "horizon_h", "q"), on=["model", "variable", "horizon_h"], how="left")
-        .with_columns(
-            pl.when(pl.col("variable") == "precip").then(lower.clip(lower_bound=0.0)).otherwise(lower).cast(pl.Float32).alias("lower"),
-            (centre + pl.col("q")).cast(pl.Float32).alias("upper"),
-        )
+        .with_columns(bound(centre - pl.col("q")).alias("lower"), bound(centre + pl.col("q")).alias("upper"))
         .drop("q")
     )
 

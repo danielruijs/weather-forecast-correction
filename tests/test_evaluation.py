@@ -82,14 +82,15 @@ def test_interval_bounds_coverage_and_width():
     t = add_intervals(pl.concat([
         rows("m", "t2m", 1, [(10.0, 1.0, 2.5), (10.0, 1.0, 3.5)]),  # interval 9..13: obs 12.5 in, 13.5 out
         rows("m", "precip", 1, [(0.2, -0.1, 0.3)]),                  # centre 0.1: lower −0.8 → 0, upper 1.0; obs 0.5 in
+        rows("m", "precip", 1, [(0.0, -1.5, 0.0)], station=2),       # centre −1.5: both bounds → 0; obs 0 in
     ]), q)
     tt = t.filter(pl.col("variable") == "t2m")
     assert tt["lower"].to_list() == [9.0, 9.0] and tt["upper"].to_list() == [13.0, 13.0]
-    pr = t.filter(pl.col("variable") == "precip").row(0, named=True)
-    assert pr["lower"] == 0.0 and pr["upper"] == pytest.approx(1.0)
+    pr = t.filter(pl.col("variable") == "precip").sort("station_id")
+    assert pr["lower"].to_list() == [0.0, 0.0] and pr["upper"].to_list() == pytest.approx([1.0, 0.0])
     m = {r["variable"]: r for r in metrics(t).iter_rows(named=True)}
     assert m["t2m"]["coverage"] == 0.5 and m["t2m"]["width"] == 4.0
-    assert m["precip"]["coverage"] == 1.0 and m["precip"]["width"] == pytest.approx(1.0)
+    assert m["precip"]["coverage"] == 1.0 and m["precip"]["width"] == pytest.approx(0.5)
 
 
 def test_models_are_ranked_on_the_hours_every_model_predicts():
