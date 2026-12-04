@@ -109,6 +109,7 @@ def metrics(pred: pl.DataFrame, by: tuple[str, ...] = ("model", "variable", "hor
             mae_wet=resid.abs().filter(wet).mean(),
             rmse_wet=(resid**2).filter(wet).mean().sqrt(),
             mae_wet_raw=pl.col("err").abs().filter(wet).mean(),
+            rmse_wet_raw=(pl.col("err") ** 2).filter(wet).mean().sqrt(),
             hit_rate=((pl.col("corrected") > WET_MM) == rain_obs).mean(),
             hit_rate_raw=((pl.col("forecast") > WET_MM) == rain_obs).mean(),
             **(
@@ -124,7 +125,7 @@ def metrics(pred: pl.DataFrame, by: tuple[str, ...] = ("model", "variable", "hor
         .sort(by)
     )
     # wet-hour metrics and hit rate only mean something for precipitation
-    precip_only = ["n_wet", "mae_wet", "rmse_wet", "mae_wet_raw", "hit_rate", "hit_rate_raw"]
+    precip_only = ["n_wet", "mae_wet", "rmse_wet", "mae_wet_raw", "rmse_wet_raw", "hit_rate", "hit_rate_raw"]
     if "variable" in by:
         out = out.with_columns(pl.when(pl.col("variable") == "precip").then(pl.col(c)).alias(c) for c in precip_only)
     return out
@@ -172,7 +173,8 @@ def rank_models(val: pl.DataFrame) -> pl.DataFrame:
     face the same hours (e.g. stations TabPFN has no context for are dropped for everyone). Score =
     mean RMSE skill (1 − RMSE / raw MEPS RMSE) over the 8 outputs, each weighted equally, so °C and
     mm/h are comparable. RMSE, not MAE, because MAE on mostly-dry hours rewards predicting no rain.
-    The first row is the winner."""
+    Raw MEPS (``raw``, score 0 by definition) is always in the ranking, so a winner must beat the
+    uncorrected forecast; if ``raw`` comes first, no model does. The first row is the winner."""
     key = ["station_id", "issue_time", "variable", "horizon_h"]
     known = pl.all_horizontal(pl.col(c).is_not_null() & pl.col(c).is_not_nan() for c in ("err", "pred_err", "forecast"))
     if val.select("model", *key).is_duplicated().any():
@@ -189,6 +191,9 @@ def rank_models(val: pl.DataFrame) -> pl.DataFrame:
     )
     if not ranked["score"].is_finite().all():
         raise ValueError("score is not finite: raw MEPS has zero error on every common hour of some output")
+    if "raw" not in ranked["model"]:
+        raw = ranked.head(1).with_columns(model=pl.lit("raw"), score=pl.lit(0.0, ranked["score"].dtype))  # same common hours
+        ranked = pl.concat([ranked, raw]).sort("score", "model", descending=[True, False])
     return ranked
 
 

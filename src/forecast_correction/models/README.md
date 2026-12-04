@@ -64,7 +64,7 @@ before the split too (e.g. `--months` one month earlier), or the first days fall
 | `err`, `observed` | actual error and observation (null if unknown or live) |
 
 Metrics compare `pred_err` with `err`: `mae`, `rmse`, the same for raw MEPS (`mae_raw`, `rmse_raw`),
-`skill = 1 − mae / mae_raw`; for precipitation also `mae_wet`/`rmse_wet` (observed or forecast
+`skill = 1 − mae / mae_raw`; for precipitation also `mae_wet`/`rmse_wet` and their raw versions (observed or forecast
 > 0.1 mm) and `hit_rate` (rain/no-rain at 0.1 mm, corrected vs observed; `hit_rate_raw` for MEPS).
 
 ## Model selection and intervals
@@ -76,7 +76,9 @@ RMSE skill (1 − RMSE / raw MEPS RMSE) over the 8 outputs, each output weighted
 and mm/h count equally and no horizon dominates. RMSE, not MAE: most hours are dry, so MAE
 rewards a model that predicts no rain, while RMSE punishes missed showers. It also matches the
 squared-error training loss. MAE stays the headline metric in the result figures; the rain/no-rain
-hit rate is reported but does not decide. Highest score wins. The test year is never used to choose.
+hit rate is reported but does not decide. Highest score wins. Raw MEPS (score 0) is always in the
+ranking, so the winner must beat the uncorrected forecast; if `raw` comes first, no model does. The
+test year is never used to choose.
 
 **Metric definitions:** wet hour = observed or raw MEPS precipitation > 0.1 mm. These are the same
 hours for every model, and `n_wet` is the denominator. `hit_rate` = share of all scored hours where

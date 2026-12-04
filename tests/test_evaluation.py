@@ -50,6 +50,7 @@ def test_precipitation_metrics_on_dry_hours_a_hit_a_miss_and_a_false_alarm():
     assert m["mae_wet"] == pytest.approx(1.5 / 3)
     assert m["rmse_wet"] == pytest.approx(math.sqrt(0.77 / 3))
     assert m["mae_wet_raw"] == pytest.approx(2.0 / 3)
+    assert m["rmse_wet_raw"] == pytest.approx(math.sqrt((1.0 + 0.36 + 0.16) / 3))
     assert m["hit_rate"] == pytest.approx(3 / 5)  # 2 dry + 1 hit agree; the miss and the false alarm do not
     assert m["hit_rate_raw"] == pytest.approx(3 / 5)
 
@@ -99,9 +100,14 @@ def test_models_are_ranked_on_the_hours_every_model_predicts():
         rows("b", "t2m", 1, [(0.0, 0.5, 1.0), (0.0, None, 1.0)]),
     ])
     r = rank_models(val)
-    assert r["model"].to_list() == ["a", "b"]
-    assert r["n"].to_list() == [1, 1]
-    assert r["score"].to_list() == pytest.approx([0.9, 0.5])
+    assert r["model"].to_list() == ["a", "b", "raw"]  # raw MEPS added as the reference
+    assert r["n"].to_list() == [1, 1, 1]
+    assert r["score"].to_list() == pytest.approx([0.9, 0.5, 0.0])
+
+
+def test_raw_meps_wins_when_no_model_beats_it():
+    r = rank_models(rows("worse", "t2m", 1, [(0.0, -1.0, 1.0)]))  # residual 2 vs MEPS error 1
+    assert r["model"].to_list() == ["raw", "worse"]
 
 
 def test_cancelling_rain_does_not_win_on_precipitation():
