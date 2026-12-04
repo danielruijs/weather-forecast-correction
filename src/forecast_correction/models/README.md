@@ -26,7 +26,7 @@ uv run pytest                    # fast tests;  uv run pytest -m fit  trains eve
 | splits | `data.py` | `PLAN_SPLITS` = plan §6 (train → 2023-11-22, then 365-day val, cal, test); `Splits.chronological` = pilot blocks (default 60/20/10/10 % of the loaded range). `select(f, splits, name)` cuts by `issue_time` and nulls labels whose target lies past the split (`mask_labels_after`) |
 | model interface | `base.py` | `fit(train, val) -> info`, `predict(f) -> (n, 8)`, `save`/`load`; `make_model(name, **config)`, `load_model(dir)` |
 | output format | `predictions.py` | `to_predictions(f, pred, model)`: long rows, one per sample × variable × horizon (below) |
-| evaluation hooks | `predictions.py` | `metrics(rows)`: per model × variable × horizon |
+| evaluation | `predictions.py` | `metrics(rows)`: per model × variable × horizon; `fit_intervals`/`add_intervals`: 90 % intervals; `rank_models`: the selection rule (below) |
 | runs | `runner.py` | `fit_run`: fit → save → **reload** → predict val; `predict_run`: any split of a saved run |
 
 `--splits auto` uses the plan's dates when the data cover them, otherwise pilot blocks. A run is
@@ -64,8 +64,31 @@ before the split too (e.g. `--months` one month earlier), or the first days fall
 | `err`, `observed` | actual error and observation (null if unknown or live) |
 
 Metrics compare `pred_err` with `err`: `mae`, `rmse`, the same for raw MEPS (`mae_raw`, `rmse_raw`),
-`skill = 1 − mae / mae_raw`; for precipitation also `mae_wet`/`rmse_wet` (observed or forecast
+`skill = 1 − mae / mae_raw`; for precipitation also `mae_wet`/`rmse_wet` and their raw versions (observed or forecast
 > 0.1 mm) and `hit_rate` (rain/no-rain at 0.1 mm, corrected vs observed; `hit_rate_raw` for MEPS).
+
+## Model selection and intervals
+
+**Selection rule** (fixed before any test result is looked at): rank the candidates with
+`rank_models` on their **validation** prediction rows only. Hours where any candidate has no
+prediction are dropped for all of them, so every model is scored on the same hours. Score = mean
+RMSE skill (1 − RMSE / raw MEPS RMSE) over the 8 outputs, each output weighted equally, so °C
+and mm/h count equally and no horizon dominates. RMSE, not MAE: most hours are dry, so MAE
+rewards a model that predicts no rain, while RMSE punishes missed showers. It also matches the
+squared-error training loss. MAE stays the headline metric in the result figures; the rain/no-rain
+hit rate is reported but does not decide. Highest score wins. Raw MEPS (score 0) is always in the
+ranking, so the winner must beat the uncorrected forecast; if `raw` comes first, no model does. The
+test year is never used to choose.
+
+**Metric definitions:** wet hour = observed or raw MEPS precipitation > 0.1 mm. These are the same
+hours for every model, and `n_wet` is the denominator. `hit_rate` = share of all scored hours where
+rain (> 0.1 mm) in the corrected forecast agrees with the observation: (hits + correct dry hours) / n.
+A group with no wet hours gets null wet metrics.
+
+**Intervals** (split conformal): `fit_intervals(cal_rows)` gives `q` per model × output as the
+⌈(n + 1) · 0.9⌉-th smallest |err − pred_err| on the calibration year. If n is too small for that
+rank, `q` is inf. `add_intervals(rows, q)` sets `lower`/`upper` = forecast + pred_err ± q, with
+precipitation's lower bound clipped at 0. `metrics` then also reports `coverage` and mean `width`.
 
 ## Models
 
