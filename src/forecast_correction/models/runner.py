@@ -1,6 +1,6 @@
 """Fit, save, reload and evaluate one model on the chronological splits, and the model comparison
 (#12): ``compare_runs`` freezes the validation winner, ``refit_winner`` refits it on train +
-validation, ``calibrate_run`` fits its 90 % intervals on the calibration year and writes the bundle.
+validation, ``calibrate_run`` fits its 90 % intervals on the calibration year and writes ``published_model.json``.
 
 A run directory ``data/models/{model}/{run_id}/`` holds::
 
@@ -8,8 +8,8 @@ A run directory ``data/models/{model}/{run_id}/`` holds::
     run.json                     config, splits, data description, fit facts, runtime/memory, metrics
     predictions_{split}.parquet  common prediction rows (see predictions.py)
     metrics_{split}.parquet      metrics per variable x horizon
-    intervals.parquet            calibrated runs: conformal half-width q per output (added to every later prediction)
-    bundle.json                  calibrated runs: what is published (version, training cutoff, feature order, intervals)
+    interval_widths.parquet      calibrated runs: conformal half-width q per output (added to every later prediction)
+    published_model.json         calibrated runs: what is published (version, training cutoff, feature order, intervals)
 """
 
 from __future__ import annotations
@@ -94,8 +94,8 @@ def evaluate(model, f: Features, name: str, run_dir: Path, split: str, history: 
         "live_hour_samples": int(last.sum()),
     }
     rows = to_predictions(f, pred, name)
-    if (run_dir / "intervals.parquet").exists():
-        rows = add_intervals(rows, pl.read_parquet(run_dir / "intervals.parquet"))
+    if (run_dir / "interval_widths.parquet").exists():
+        rows = add_intervals(rows, pl.read_parquet(run_dir / "interval_widths.parquet"))
     rows.write_parquet(run_dir / f"predictions_{split}.parquet")
     met = metrics(rows)
     met.write_parquet(run_dir / f"metrics_{split}.parquet")
@@ -180,8 +180,8 @@ def _record(run_dir: Path) -> dict[str, Any]:
 
 def compare_runs(run_dirs: list[Path], out_root: Path = COMPARISONS_DIR, comparison_id: str | None = None) -> Path:
     """Rank the candidate runs on their validation predictions (``rank_models``) and freeze the
-    choice in ``{out_root}/{id}/selection.json``. One run per model, all on the same splits.
-    Returns the path of ``selection.json``."""
+    choice in ``{out_root}/{id}/model_selection.json``. One run per model, all on the same splits.
+    Returns the path of ``model_selection.json``."""
     records = {d: _record(d) for d in run_dirs}
     names = [r["model"] for r in records.values()]
     if len(set(names)) != len(names):
@@ -205,7 +205,7 @@ def compare_runs(run_dirs: list[Path], out_root: Path = COMPARISONS_DIR, compari
         "ranking": ranking.to_dicts(),
         "winner": ranking["model"][0],
     }
-    path = out / "selection.json"
+    path = out / "model_selection.json"
     path.write_text(json.dumps(selection, indent=2, default=str))
     with pl.Config(tbl_rows=20, float_precision=4, tbl_hide_dataframe_shape=True):
         log.info("validation ranking (winner %s):\n%s", selection["winner"], ranking)
@@ -231,15 +231,15 @@ def refit_winner(selection: Path, features: Features, out_root: Path = MODELS_DI
 
 
 def calibrate_run(run_dir: Path, features: Features, coverage: float = COVERAGE) -> Path:
-    """Predict the calibration split, fit the conformal half-widths (``intervals.parquet``, added to
-    every later prediction of this run) and write ``bundle.json``: model version, training cutoff,
-    feature order and intervals together. Returns the bundle path."""
+    """Predict the calibration split, fit the conformal half-widths (``interval_widths.parquet``, added to
+    every later prediction of this run) and write ``published_model.json``: model version, training cutoff,
+    feature order and intervals together. Returns its path."""
     predict_run(run_dir, features, "cal")
     q = fit_intervals(pl.read_parquet(run_dir / "predictions_cal.parquet"), coverage)
-    q.write_parquet(run_dir / "intervals.parquet")
+    q.write_parquet(run_dir / "interval_widths.parquet")
     record = _record(run_dir)
     model = load_model(run_dir / "model")
-    bundle = {
+    published = {
         "model": record["model"],
         "version": record["run_id"],
         "git_commit": record["git_commit"],
@@ -250,7 +250,7 @@ def calibrate_run(run_dir: Path, features: Features, coverage: float = COVERAGE)
         "intervals": q.to_dicts(),
         "calibration": record["evaluations"]["cal"]["data"],
     }
-    path = run_dir / "bundle.json"
-    path.write_text(json.dumps(bundle, indent=2, default=str))
+    path = run_dir / "published_model.json"
+    path.write_text(json.dumps(published, indent=2, default=str))
     log.info("intervals (coverage %.2f):\n%s", coverage, q)
     return path

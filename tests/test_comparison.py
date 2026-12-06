@@ -38,9 +38,9 @@ def test_compare_refit_calibrate_and_test(fake_features, tmp_path):
     record = json.loads((refit / "run.json").read_text())
     assert Splits.from_json(record["splits"]).train_end == splits.val_end and "val" not in record
 
-    bundle = json.loads(calibrate_run(refit, f).read_text())
-    assert bundle["model"] == sel["winner"] and len(bundle["intervals"]) == 8
-    assert bundle["training_cutoff"] == (splits.val_end - timedelta(hours=1)).isoformat()
+    published = json.loads(calibrate_run(refit, f).read_text())
+    assert published["model"] == sel["winner"] and len(published["intervals"]) == 8
+    assert published["training_cutoff"] == (splits.val_end - timedelta(hours=1)).isoformat()
 
     # refusing data that stop before the end of validation
     from forecast_correction.models.data import subset
