@@ -17,6 +17,8 @@ closes. TabPFN needs its weights on the training Volume once (after ``fc-train t
 locally): ``uv run modal volume put forecast-correction-training data/pretrained/tabpfn /pretrained/tabpfn``.
 """
 
+import subprocess
+
 import modal
 
 DATA = "/data"  # training Volume; FC_DATA_DIR → features/, models/, pretrained/tabpfn/
@@ -28,7 +30,15 @@ training = modal.Volume.from_name("forecast-correction-training", create_if_miss
 image = (
     modal.Image.debian_slim(python_version="3.14")
     .uv_sync()
-    .env({"FC_DATA_DIR": DATA, "FC_RAW_DIR": f"{RAW}/raw"})
+    .env({
+        "FC_DATA_DIR": DATA,
+        "FC_RAW_DIR": f"{RAW}/raw",
+        "FC_DATA_VOLUME": "forecast-correction-training",
+        # the code version, recorded in run.json and published_model.json (no git in the container)
+        "FC_GIT_COMMIT": subprocess.run(
+            ["git", "rev-parse", "--short", "HEAD"], capture_output=True, text=True, check=True
+        ).stdout.strip() if modal.is_local() else "",  # the container imports this file too and has no git
+    })
     .add_local_python_source("forecast_correction")
 )
 volumes = {DATA: training, RAW: raw}

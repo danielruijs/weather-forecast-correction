@@ -100,7 +100,7 @@ uv run fc-train fit xgboost --months 2016-11:2024-11          # ... rolling_bias
 uv run fc-train compare data/models/raw/<run_id> data/models/xgboost/<run_id> ...
 # 3. refit the winner on train + validation (→ new run with an empty validation split)
 uv run fc-train refit data/models/comparison/<id>/model_selection.json --months 2016-11:2024-11
-# 4. calibrate: predict the calibration year, fit the intervals, write published_model.json
+# 4. calibrate: predict the calibration year, fit the intervals, write published_model.json next to model_selection.json
 uv run fc-train calibrate data/models/<winner>/<refit_id> --months 2024-10:2025-11
 # 5. score the test year: the refit winner (with intervals) and every candidate run
 uv run fc-train predict data/models/<winner>/<refit_id> --split test --months 2025-10:2026-11
@@ -126,9 +126,10 @@ would fall back to CPU (for XGBoost's full search, likely past Modal's 24 h limi
 written before any test prediction exists. The refit reuses the winner's config plus what it chose
 on validation (`refit_config`: XGBoost's params and tree count per output, the sequence models'
 best epoch; TabPFN and the baselines just use the longer history). After `calibrate`, every
-prediction of that run gets `lower`/`upper` and its metrics `coverage`/`width`. `published_model.json` is
-what gets published: model, version (run id), git commit, training cutoff, feature order and the
-interval half-widths.
+prediction of that run gets `lower`/`upper` and its metrics `coverage`/`width`. `published_model.json`
+lives only next to `model_selection.json` and is the record of what gets published: the volume and
+path of the weights (`load_model(weights)`), model, version (run id), git commit, training cutoff,
+the 8 outputs and the input columns in order, and the interval half-widths.
 
 ## Models
 
