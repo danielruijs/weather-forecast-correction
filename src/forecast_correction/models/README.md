@@ -104,6 +104,8 @@ uv run fc-train refit data/models/comparison/<id>/model_selection.json --months 
 uv run fc-train calibrate data/models/<winner>/<refit_id> --months 2024-10:2025-11
 # 5. score the test year: the refit winner (with intervals) and every candidate run
 uv run fc-train predict data/models/<winner>/<refit_id> --split test --months 2025-10:2026-11
+# 6. report: test table with training cutoffs + the three figures, next to model_selection.json
+uv run fc-train report data/models/comparison/<id>/model_selection.json data/models/<winner>/<refit_id>
 ```
 
 Full-data runs go to Modal (`forecast_correction/modal_train.py`): the same commands, run in a

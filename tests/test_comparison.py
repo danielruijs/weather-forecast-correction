@@ -68,6 +68,22 @@ def test_compare_refit_calibrate_and_test(fake_features, tmp_path):
     assert known["lower"].is_not_null().all() and (known["lower"] <= known["upper"]).all()
     assert pl.read_parquet(refit / "metrics_test.parquet")["coverage"].is_not_null().all()
 
+    # report: test table with cutoffs and the three figures
+    from forecast_correction.models.report import report
+
+    for r in runs:
+        predict_run(r, f, "test")
+    stations = pl.DataFrame({"station_id": f.table["station_id"].unique().sort()}).with_columns(
+        lat=60.0 + pl.int_range(pl.len()), lon=15.0 + pl.int_range(pl.len())
+    )
+    stations.write_parquet(tmp_path / "stations.parquet")
+    out = report(sel_path, refit, tmp_path, stations_path=tmp_path / "stations.parquet")
+    for name in ("test_metrics.md", "mae_by_horizon.png", "station_week.png", "station_map.png"):
+        assert (out / name).stat().st_size > 0
+    table = pl.read_parquet(out / "test_metrics.parquet")
+    assert table["label"].n_unique() == 4 and table["training_cutoff"].is_not_null().all()
+    assert f"{sel['winner']} (refit)" in (out / "test_metrics.md").read_text()
+
 
 def test_compare_refuses_runs_on_different_splits(fake_features, tmp_path):
     f = fake_features(n_stations=2, days=40)
