@@ -94,17 +94,29 @@ precipitation's bounds clipped at 0. `metrics` then also reports `coverage` and 
 
 ```
 # 1. every candidate on the plan splits (train → 2023-11-22, validation year); one run per model
-uv run fc-train fit raw --months 2015-12:2024-11
-uv run fc-train fit xgboost --months 2015-12:2024-11          # ... rolling_bias, tabpfn, lstm, transformer
+uv run fc-train fit raw --months 2016-11:2024-11
+uv run fc-train fit xgboost --months 2016-11:2024-11          # ... rolling_bias, tabpfn, lstm, transformer
 # 2. rank on validation and freeze the winner → data/models/comparison/<id>/selection.json
 uv run fc-train compare data/models/raw/<run_id> data/models/xgboost/<run_id> ...
 # 3. refit the winner on train + validation (→ new run with an empty validation split)
-uv run fc-train refit data/models/comparison/<id>/selection.json --months 2015-12:2024-11
+uv run fc-train refit data/models/comparison/<id>/selection.json --months 2016-11:2024-11
 # 4. calibrate: predict the calibration year, fit the intervals, write bundle.json
 uv run fc-train calibrate data/models/<winner>/<refit_id> --months 2024-10:2025-11
 # 5. score the test year: the refit winner (with intervals) and every candidate run
 uv run fc-train predict data/models/<winner>/<refit_id> --split test --months 2025-10:2026-11
 ```
+
+Full-data runs go to Modal (`forecast_correction/modal_train.py`): the same commands, run in a
+container, with features and runs on the `forecast-correction-training` Volume:
+
+```
+uv run modal run -m forecast_correction.modal_train::features --start 2016-11 --end 2026-11
+uv run modal run --detach -m forecast_correction.modal_train::train --args "fit xgboost --months 2016-11:2024-11"
+uv run modal run --detach -m forecast_correction.modal_train::train_gpu --args "fit lstm --months 2016-11:2024-11"
+```
+
+MEPS starts on 2016-11-08, so training starts there, not in January 2016. Refit, calibrate and predict a TabPFN, LSTM or Transformer winner
+with `train_gpu`; `train` has no GPU and would fall back to CPU.
 
 `selection.json` holds the splits, candidate runs, full validation ranking and the winner; it is
 written before any test prediction exists. The refit reuses the winner's config plus what it chose

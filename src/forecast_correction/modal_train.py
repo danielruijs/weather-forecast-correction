@@ -1,0 +1,74 @@
+"""Modal app for full-data runs (#12): build features and run ``fc-train`` commands on Modal.
+
+Separate from the hourly data app (``modal_app.py``), so running this never touches its schedule.
+Reads the raw data from the ``forecast-correction-raw`` Volume and writes features, runs and
+TabPFN weights to ``forecast-correction-training`` (mounted as the data directory, so paths look like
+``/data/features/...`` and ``/data/models/...``).
+
+    uv run modal run -m forecast_correction.modal_train::features --start 2016-11 --end 2026-11
+    uv run modal run --detach -m forecast_correction.modal_train::train --args "fit xgboost --months 2016-11:2024-11"
+    uv run modal run --detach -m forecast_correction.modal_train::train_gpu --args "fit lstm --months 2016-11:2024-11"
+    uv run modal volume ls forecast-correction-training /models
+    uv run modal volume get forecast-correction-training /models/comparison/<id> data/models/comparison/
+
+``--args`` is any ``fc-train`` command line. ``--detach`` keeps the run going after the terminal
+closes. TabPFN needs its weights on the training Volume once (after ``fc-train tabpfn-download``
+locally): ``uv run modal volume put forecast-correction-training data/tabpfn /tabpfn``.
+"""
+
+import modal
+
+DATA = "/data"  # training Volume; FC_DATA_DIR → features/, models/, tabpfn/
+RAW = "/raw"  # raw Volume (holds raw/...); only read here, never committed
+
+app = modal.App("forecast-correction-train")
+raw = modal.Volume.from_name("forecast-correction-raw")
+training = modal.Volume.from_name("forecast-correction-training", create_if_missing=True)
+image = (
+    modal.Image.debian_slim(python_version="3.14")
+    .uv_sync()
+    .env({"FC_DATA_DIR": DATA, "FC_RAW_DIR": f"{RAW}/raw"})
+    .add_local_python_source("forecast_correction")
+)
+volumes = {DATA: training, RAW: raw}
+DAY = 24 * 60 * 60  # Modal's maximum timeout
+
+
+def _run(prog: str, args: str) -> None:
+    """Run a CLI ``main`` with ``args`` as its command line; commit the training Volume even on failure."""
+    import shlex
+    import sys
+
+    if prog == "fc-train":
+        from forecast_correction.models.__main__ import main
+    else:
+        from forecast_correction.features.__main__ import main
+    sys.argv = [prog, *shlex.split(args)]
+    try:
+        main()
+    finally:
+        training.commit()
+
+
+# ~1 s and ~1.3 GB per month (features/README.md): all months fit in one small container
+@app.function(image=image, volumes=volumes, cpu=2, memory=8 * 1024, timeout=2 * 60 * 60)
+def features(start: str, end: str) -> None:
+    _run("fc-features", f"build --start {start} --end {end}")
+
+
+# Full training data (~9.7M rows) is ~27 GB loaded (table + sequences) and fit_run holds the data
+# and its splits together, so ~50-80 GB peak. shortcut: estimate from the example data, lower it
+# once a real run reports peak_rss_mb in run.json.
+MEMORY = 192 * 1024
+
+
+# baselines, XGBoost, compare/refit/calibrate/predict for those
+@app.function(image=image, volumes=volumes, cpu=16, memory=MEMORY, timeout=DAY)
+def train(args: str) -> None:
+    _run("fc-train", args)
+
+
+# TabPFN, LSTM, Transformer, including refit/calibrate/predict of such a winner (train would fall back to CPU)
+@app.function(image=image, volumes=volumes, gpu="L40S", cpu=8, memory=MEMORY, timeout=DAY)
+def train_gpu(args: str) -> None:
+    _run("fc-train", args)

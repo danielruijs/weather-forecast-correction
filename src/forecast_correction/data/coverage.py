@@ -1,6 +1,6 @@
 """Coverage and gaps of the raw data, by source and date.
 
-Writes to ``DATA_DIR/raw/coverage/``:
+Writes to ``RAW_DIR/coverage/`` (``DATA_DIR/raw/coverage/`` by default):
 
 - ``smhi_daily.parquet``  param, station_id, date, hours (hours with a value, 0-24). A missing hour
   has no row in ``obs/``, so it is never confused with an observed 0.0 mm of rain.
@@ -13,10 +13,10 @@ from pathlib import Path
 
 import polars as pl
 
-from forecast_correction.config import DATA_DIR
+from forecast_correction.config import RAW_DIR
 from forecast_correction.data import meps, smhi
 
-COVERAGE_DIR = DATA_DIR / "raw" / "coverage"
+COVERAGE_DIR = RAW_DIR / "coverage"
 
 
 def smhi_daily() -> pl.DataFrame:

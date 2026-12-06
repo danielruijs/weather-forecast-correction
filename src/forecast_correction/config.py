@@ -7,5 +7,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
 # Override with FC_DATA_DIR, e.g. to point at a Modal volume later.
 DATA_DIR = Path(os.environ.get("FC_DATA_DIR", PROJECT_ROOT / "data"))
-SMHI_DIR = DATA_DIR / "raw" / "smhi"
-MEPS_DIR = DATA_DIR / "raw" / "meps"
+# Override with FC_RAW_DIR when the raw data is mounted elsewhere (Modal training reads it from its own volume).
+RAW_DIR = Path(os.environ.get("FC_RAW_DIR", DATA_DIR / "raw"))
+SMHI_DIR = RAW_DIR / "smhi"
+MEPS_DIR = RAW_DIR / "meps"
