@@ -4,7 +4,7 @@
     uv run fc-train fit lstm --months 2025-03:2025-06 --param max_epochs=10 --param d_model=32
     uv run fc-train predict data/models/xgboost/<run_id> --split test --months 2025-03:2025-06
     uv run fc-train compare data/models/raw/<run_id> data/models/xgboost/<run_id> ...   # freeze the winner
-    uv run fc-train refit data/models/comparison/<id>/selection.json --months 2016-11:2024-11
+    uv run fc-train refit data/models/comparison/<id>/model_selection.json --months 2016-11:2024-11
     uv run fc-train calibrate data/models/<winner>/<refit_id> --months 2024-10:2025-11
     uv run fc-train tabpfn-bench --months 2025-03:2025-06 --station 98230 --label err_t2m_1h
     uv run fc-train tabpfn-download        # once: license + weights to data/tabpfn/
@@ -98,16 +98,16 @@ def main() -> None:
     p.add_argument("--split", choices=("train", "val", "cal", "test"), default="val")
     _data_args(p)
 
-    p = sub.add_parser("compare", help="rank candidate runs on validation and freeze the winner (selection.json)")
+    p = sub.add_parser("compare", help="rank candidate runs on validation and freeze the winner (model_selection.json)")
     p.add_argument("run_dirs", type=Path, nargs="+")
     p.add_argument("--out", type=Path, default=COMPARISONS_DIR)
 
-    p = sub.add_parser("refit", help="refit the frozen winner of a selection.json on train + validation")
+    p = sub.add_parser("refit", help="refit the frozen winner of a model_selection.json on train + validation")
     p.add_argument("selection", type=Path)
     p.add_argument("--out", type=Path, default=MODELS_DIR)
     _data_args(p)
 
-    p = sub.add_parser("calibrate", help="fit 90%% intervals on the calibration split and write bundle.json")
+    p = sub.add_parser("calibrate", help="fit 90%% intervals on the calibration split and write published_model.json")
     p.add_argument("run_dir", type=Path)
     _data_args(p)
 
