@@ -36,7 +36,7 @@ class XGBoostConfig(Config):
     subsample: float = 0.8
     colsample_bytree: float = 0.8
     tree_method: str = "hist"
-    device: str = "cpu"  # "cuda" on a GPU
+    device: str = "auto"  # auto → "cuda" when a GPU is available, else "cpu"
     n_jobs: int = -1
     include_station_id: bool = False
     grid: list[dict[str, Any]] = field(default_factory=lambda: [dict(g) for g in DEFAULT_GRID])
@@ -56,6 +56,13 @@ class XGBoostModel(Model):
     def refit_config(cls, fit_info: dict[str, Any]) -> dict[str, Any]:
         return {"fixed": fit_info["chosen"]}
 
+    def _device(self) -> str:
+        if self.config.device != "auto":
+            return self.config.device
+        import torch
+
+        return "cuda" if torch.cuda.is_available() else "cpu"  # XGBoost has no MPS backend
+
     def _regressor(self, params: dict[str, Any], early_stopping: bool, n_estimators: int | None = None):
         from xgboost import XGBRegressor
 
@@ -65,7 +72,7 @@ class XGBoostModel(Model):
             subsample=c.subsample,
             colsample_bytree=c.colsample_bytree,
             tree_method=c.tree_method,
-            device=c.device,
+            device=self._device(),
             n_jobs=c.n_jobs,
             random_state=c.seed,
             early_stopping_rounds=c.early_stopping_rounds if early_stopping else None,
@@ -110,7 +117,7 @@ class XGBoostModel(Model):
             rmse, params, reg = best
             self.boosters[label] = reg
             chosen[label] = {"params": params, "best_iteration": int(reg.best_iteration), "val_rmse": rmse}
-        return {"n_features": len(self.columns), "chosen": chosen}
+        return {"n_features": len(self.columns), "device": self._device(), "chosen": chosen}
 
     def predict(self, f: Features) -> np.ndarray:
         X = matrix(f.table, self.columns)

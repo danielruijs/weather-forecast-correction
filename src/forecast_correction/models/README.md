@@ -111,12 +111,14 @@ container, with features and runs on the `forecast-correction-training` Volume:
 
 ```
 uv run modal run -m forecast_correction.modal_train::build_features --start 2016-11 --end 2026-11
-uv run modal run --detach -m forecast_correction.modal_train::train --args "fit xgboost --months 2016-11:2024-11"
+uv run modal run --detach -m forecast_correction.modal_train::train --args "fit rolling_bias --months 2016-11:2024-11"
+uv run modal run --detach -m forecast_correction.modal_train::train_gpu --args "fit xgboost --months 2016-11:2024-11"
 uv run modal run --detach -m forecast_correction.modal_train::train_gpu --args "fit lstm --months 2016-11:2024-11"
 ```
 
-MEPS starts on 2016-11-08, so training starts there, not in January 2016. Refit, calibrate and predict a TabPFN, LSTM or Transformer winner
-with `train_gpu`; `train` has no GPU and would fall back to CPU.
+MEPS starts on 2016-11-08, so training starts there, not in January 2016. XGBoost, LSTM and Transformer
+run on `train_gpu`, and so do the refit, calibrate and predict of such a winner; `train` has no GPU and
+would fall back to CPU (for XGBoost's full search, likely past Modal's 24 h limit).
 
 `model_selection.json` holds the splits, candidate runs, full validation ranking and the winner; it is
 written before any test prediction exists. The refit reuses the winner's config plus what it chose
@@ -132,7 +134,7 @@ interval half-widths.
 |---|---|---|
 | `raw` | — | predicts 0 |
 | `rolling_bias` | labels only | mean error of the same station, variable, horizon and UTC hour over the preceding 30 days, using only outcomes published by `t` (outcome of `u` at `+h` is usable when `u + h + 1 h ≤ t`, so +24 h uses days 2–30). Fallback: mean over all hours of those 30 days whose outcome is known, else 0. `explain()` says which was used. Rolls on through every split using the labels in the predicted rows; for live use pass the last 31 days with `with_history(table)` |
-| `xgboost` | `tabular_feature_columns` | one regressor per output; every `grid` entry is fitted with early stopping on validation and the best per output is kept (`fit_info.chosen` in `run.json`) |
+| `xgboost` | `tabular_feature_columns` | one regressor per output; every `grid` entry is fitted with early stopping on validation and the best per output is kept (`fit_info.chosen` in `run.json`). `device="auto"` uses CUDA when available, else CPU |
 | `tabpfn` | `tabular_feature_columns` | one context per station × output = that station's training rows with a known label, newest `max_context` rows; saved as `contexts.parquet` + `contexts.json` (references). Needs the gated TabPFN-3.5 weights (accept the license once; TabPFN opens a browser or reads `TABPFN_TOKEN`) |
 | `lstm`, `transformer` | `seq` + head columns | same inputs, loss and loop; only the encoder differs. Sequence normalised + 15 present-flags (33 channels); head = table features not in the sequence (MEPS at targets, run, current error, station, time) + present-flags. Masked MSE on standardised targets, early stopping on validation, best epoch kept in `model.pt` with normalisation stats and column order |
 
