@@ -188,6 +188,8 @@ def compare_runs(run_dirs: list[Path], out_root: Path = COMPARISONS_DIR, compari
         raise ValueError(f"one run per model, got {sorted(names)}")
     if len({json.dumps(r["splits"], sort_keys=True) for r in records.values()}) != 1:
         raise ValueError("the runs use different splits; fit every candidate on the same ones")
+    if len({json.dumps(r["data"]["args"].get("stations")) for r in records.values()}) != 1:
+        raise ValueError("the runs use different stations; fit every candidate on the same ones")
     missing = [str(d) for d in run_dirs if not (d / "predictions_val.parquet").exists()]
     if missing:
         raise ValueError(f"no validation predictions in {missing}")
@@ -199,7 +201,7 @@ def compare_runs(run_dirs: list[Path], out_root: Path = COMPARISONS_DIR, compari
         "git_commit": git_commit(),
         "rule": "rank_models: mean RMSE skill over the 8 outputs on validation hours every model predicts",
         "splits": next(iter(records.values()))["splits"],
-        "candidates": {r["model"]: str(d) for d, r in records.items()},
+        "candidates": {r["model"]: str(d.resolve()) for d, r in records.items()},
         "ranking": ranking.to_dicts(),
         "winner": ranking["model"][0],
     }
@@ -220,8 +222,12 @@ def refit_winner(selection: Path, features: Features, out_root: Path = MODELS_DI
         rec = _record(Path(sel["candidates"][winner]))
         params = rec["config"] | model_class(winner).refit_config(rec["fit_info"])
     splits = Splits.from_json(sel["splits"])
+    t = features.table["issue_time"]
+    if t.max() < splits.val_end - H or (splits.start is not None and t.min() > splits.start):
+        raise ValueError(f"loaded data ({t.min()} … {t.max()}) do not cover train + validation; load all their months")
     refit_splits = replace(splits, train_end=splits.val_end)  # empty validation split
-    return fit_run(winner, features, refit_splits, params, out_root, data_args={**(data_args or {}), "selection": str(selection)})
+    data_args = {**(data_args or {}), "splits": "selection", "selection": str(selection.resolve())}
+    return fit_run(winner, features, refit_splits, params, out_root, data_args=data_args)
 
 
 def calibrate_run(run_dir: Path, features: Features, coverage: float = COVERAGE) -> Path:
@@ -237,7 +243,7 @@ def calibrate_run(run_dir: Path, features: Features, coverage: float = COVERAGE)
         "model": record["model"],
         "version": record["run_id"],
         "git_commit": record["git_commit"],
-        "training_cutoff": (Splits.from_json(record["splits"]).train_end - H).isoformat(),  # last issue hour trained on
+        "training_cutoff": record["data"]["train"]["last_issue_time"],  # last issue hour actually trained on
         "labels": record["labels"],
         "feature_order": getattr(model, "columns", None) or getattr(model, "head_cols", None),
         "coverage": coverage,

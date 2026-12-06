@@ -42,6 +42,13 @@ def test_compare_refit_calibrate_and_test(fake_features, tmp_path):
     assert bundle["model"] == sel["winner"] and len(bundle["intervals"]) == 8
     assert bundle["training_cutoff"] == (splits.val_end - timedelta(hours=1)).isoformat()
 
+    # refusing data that stop before the end of validation
+    from forecast_correction.models.data import subset
+
+    short = subset(f, (f.table["issue_time"] < splits.val_end - 2 * D).to_numpy())
+    with pytest.raises(ValueError, match="do not cover"):
+        refit_winner(sel_path, short, tmp_path / "refit")
+
     predict_run(refit, f, "test")
     rows = pl.read_parquet(refit / "predictions_test.parquet")
     known = rows.filter(pl.col("forecast").is_not_null() & pl.col("pred_err").is_not_null())
@@ -56,6 +63,10 @@ def test_compare_refuses_runs_on_different_splits(fake_features, tmp_path):
     b = fit_run("rolling_bias", f, Splits(train_end=t0 + 25 * D, val_end=t0 + 40 * D), out_root=tmp_path, run_id="b")
     with pytest.raises(ValueError, match="different splits"):
         compare_runs([a, b], tmp_path / "comparison")
+    c = fit_run("rolling_bias", f, Splits(train_end=t0 + 20 * D, val_end=t0 + 40 * D), out_root=tmp_path, run_id="c",
+                data_args={"stations": [1000]})
+    with pytest.raises(ValueError, match="different stations"):
+        compare_runs([a, c], tmp_path / "comparison")
 
 
 def test_xgboost_refit_keeps_the_trees_chosen_on_validation(fake_features):
