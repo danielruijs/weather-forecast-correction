@@ -48,6 +48,13 @@ def test_compare_refit_calibrate_and_test(fake_features, tmp_path):
     short = subset(f, (f.table["issue_time"] < splits.val_end - 2 * D).to_numpy())
     with pytest.raises(ValueError, match="do not cover"):
         refit_winner(sel_path, short, tmp_path / "refit")
+    # ... that start after the winner's first training hour (these splits have no start)
+    late = subset(f, (f.table["issue_time"] >= t0 + 5 * D).to_numpy())
+    with pytest.raises(ValueError, match="do not cover"):
+        refit_winner(sel_path, late, tmp_path / "refit")
+    # ... or other stations than the winner was fit on (every winner here is a candidate run)
+    with pytest.raises(ValueError, match="stations"):
+        refit_winner(sel_path, f, tmp_path / "refit", {"stations": [1000]})
 
     predict_run(refit, f, "test")
     rows = pl.read_parquet(refit / "predictions_test.parquet")
