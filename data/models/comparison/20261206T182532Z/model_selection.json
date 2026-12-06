@@ -1,0 +1,52 @@
+{
+  "created": "2026-12-06T18:25:32.271555+00:00",
+  "git_commit": null,
+  "rule": "rank_models: mean RMSE skill over the 8 outputs on validation hours every model predicts",
+  "splits": {
+    "train_end": "2023-11-23T00:00:00+00:00",
+    "val_end": "2024-11-23T00:00:00+00:00",
+    "cal_end": "2025-11-23T00:00:00+00:00",
+    "test_end": "2026-11-23T00:00:00+00:00",
+    "start": null
+  },
+  "candidates": {
+    "raw": "/data/models/raw/v1",
+    "rolling_bias": "/data/models/rolling_bias/v1",
+    "xgboost": "/data/models/xgboost/v2",
+    "lstm": "/data/models/lstm/v2",
+    "transformer": "/data/models/transformer/v1"
+  },
+  "ranking": [
+    {
+      "model": "transformer",
+      "score": 0.24682822823524475,
+      "outputs": 8,
+      "n": 9726674
+    },
+    {
+      "model": "lstm",
+      "score": 0.24579596519470215,
+      "outputs": 8,
+      "n": 9726674
+    },
+    {
+      "model": "xgboost",
+      "score": 0.2166031301021576,
+      "outputs": 8,
+      "n": 9726674
+    },
+    {
+      "model": "rolling_bias",
+      "score": 0.008837834000587463,
+      "outputs": 8,
+      "n": 9726674
+    },
+    {
+      "model": "raw",
+      "score": 0.0,
+      "outputs": 8,
+      "n": 9726674
+    }
+  ],
+  "winner": "transformer"
+}
