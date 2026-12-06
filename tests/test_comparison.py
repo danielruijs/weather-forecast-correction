@@ -33,6 +33,12 @@ def test_compare_refit_calibrate_and_test(fake_features, tmp_path):
     assert sel["ranking"][0]["model"] == sel["winner"]
     assert set(sel["candidates"]) == {"raw", "rolling_bias", "xgboost"}
 
+    # paths stay as given (made absolute), not resolved through symlinks such as a volume mount
+    link = tmp_path / "link"
+    link.symlink_to(tmp_path)
+    sel2 = json.loads(compare_runs([link / r.relative_to(tmp_path) for r in runs], tmp_path / "comparison", "c2").read_text())
+    assert all(p.startswith(str(link)) for p in sel2["candidates"].values())
+
     # refit whatever won on train + validation, then calibrate and score the test split
     refit = refit_winner(sel_path, f, tmp_path / "refit")
     record = json.loads((refit / "run.json").read_text())
