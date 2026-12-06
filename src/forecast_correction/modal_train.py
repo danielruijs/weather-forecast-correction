@@ -66,19 +66,19 @@ def build_features(start: str, end: str) -> None:
     print(f"built {start} … {end} in {len(years)} containers")
 
 
-# Full training data (~9.7M rows) is ~27 GB loaded (table + sequences) and fit_run holds the data
-# and its splits together, so ~50-80 GB peak. shortcut: estimate from the example data, lower it
-# once a real run reports peak_rss_mb in run.json.
-MEMORY = 192 * 1024
+# Peak memory measured on the full training range (8.76M train rows, smoke run 2026-12-06): loading
+# the data ~43 GB, XGBoost 71 GB, LSTM/Transformer 118 GB, TabPFN 68 GB. Refit adds one year (~+12 %).
+TRAIN_MEMORY = 128 * 1024
+GPU_MEMORY = 192 * 1024
 
 
 # baselines, XGBoost, compare/refit/calibrate/predict for those
-@app.function(image=image, volumes=volumes, cpu=16, memory=MEMORY, timeout=DAY)
+@app.function(image=image, volumes=volumes, cpu=16, memory=TRAIN_MEMORY, timeout=DAY)
 def train(args: str) -> None:
     _run("fc-train", args)
 
 
 # TabPFN, LSTM, Transformer, including refit/calibrate/predict of such a winner (train would fall back to CPU)
-@app.function(image=image, volumes=volumes, gpu="L40S", cpu=8, memory=MEMORY, timeout=DAY)
+@app.function(image=image, volumes=volumes, gpu="L40S", cpu=8, memory=GPU_MEMORY, timeout=DAY)
 def train_gpu(args: str) -> None:
     _run("fc-train", args)
