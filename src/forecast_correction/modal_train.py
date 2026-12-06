@@ -6,7 +6,8 @@ TabPFN weights to ``forecast-correction-training`` (mounted as the data director
 ``/data/features/...`` and ``/data/models/...``).
 
     uv run modal run -m forecast_correction.modal_train::build_features --start 2016-11 --end 2026-11
-    uv run modal run --detach -m forecast_correction.modal_train::train --args "fit xgboost --months 2016-11:2024-11"
+    uv run modal run --detach -m forecast_correction.modal_train::train --args "fit rolling_bias --months 2016-11:2024-11"
+    uv run modal run --detach -m forecast_correction.modal_train::train_gpu --args "fit xgboost --months 2016-11:2024-11"
     uv run modal run --detach -m forecast_correction.modal_train::train_gpu --args "fit lstm --months 2016-11:2024-11"
     uv run modal volume ls forecast-correction-training /models
     uv run modal volume get forecast-correction-training /models/comparison/<id> data/models/comparison/
@@ -72,13 +73,13 @@ TRAIN_MEMORY = 128 * 1024
 GPU_MEMORY = 192 * 1024
 
 
-# baselines, XGBoost, compare/refit/calibrate/predict for those
+# baselines, compare, and refit/calibrate/predict of a baseline winner
 @app.function(image=image, volumes=volumes, cpu=16, memory=TRAIN_MEMORY, timeout=DAY)
 def train(args: str) -> None:
     _run("fc-train", args)
 
 
-# TabPFN, LSTM, Transformer, including refit/calibrate/predict of such a winner (train would fall back to CPU)
+# XGBoost, LSTM, Transformer (and TabPFN), including refit/calibrate/predict of such a winner (train would fall back to CPU)
 @app.function(image=image, volumes=volumes, gpu="L40S", cpu=8, memory=GPU_MEMORY, timeout=DAY)
 def train_gpu(args: str) -> None:
     _run("fc-train", args)
