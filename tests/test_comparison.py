@@ -2,10 +2,12 @@
 
 import json
 from datetime import timedelta
+from pathlib import Path
 
 import polars as pl
 import pytest
 
+from forecast_correction.models.base import load_model
 from forecast_correction.models.data import Splits
 from forecast_correction.models.runner import (
     calibrate_run,
@@ -44,8 +46,11 @@ def test_compare_refit_calibrate_and_test(fake_features, tmp_path):
     record = json.loads((refit / "run.json").read_text())
     assert Splits.from_json(record["splits"]).train_end == splits.val_end and "val" not in record
 
-    published = json.loads(calibrate_run(refit, f).read_text())
+    published_path = calibrate_run(refit, f)
+    assert published_path.parent == sel_path.parent and not (refit / "published_model.json").exists()
+    published = json.loads(published_path.read_text())
     assert published["model"] == sel["winner"] and len(published["intervals"]) == 8
+    assert load_model(Path(published["weights"])).name == sel["winner"]
     assert published["training_cutoff"] == (splits.val_end - timedelta(hours=1)).isoformat()
 
     # refusing data that stop before the end of validation

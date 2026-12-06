@@ -1,6 +1,7 @@
 """Fit, save, reload and evaluate one model on the chronological splits, and the model comparison
 (#12): ``compare_runs`` freezes the validation winner, ``refit_winner`` refits it on train +
-validation, ``calibrate_run`` fits its 90 % intervals on the calibration year and writes ``published_model.json``.
+validation, ``calibrate_run`` fits its 90 % intervals on the calibration year and writes
+``published_model.json`` next to ``model_selection.json``: the one record of the published model.
 
 A run directory ``data/models/{model}/{run_id}/`` holds::
 
@@ -9,13 +10,13 @@ A run directory ``data/models/{model}/{run_id}/`` holds::
     predictions_{split}.parquet  common prediction rows (see predictions.py)
     metrics_{split}.parquet      metrics per variable x horizon
     interval_widths.parquet      calibrated runs: conformal half-width q per output (added to every later prediction)
-    published_model.json         calibrated runs: what is published (version, training cutoff, feature order, intervals)
 """
 
 from __future__ import annotations
 
 import json
 import logging
+import os
 import subprocess
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -51,6 +52,8 @@ COMPARISONS_DIR = MODELS_DIR / "comparison"
 
 
 def git_commit() -> str | None:
+    if os.environ.get("FC_GIT_COMMIT"):  # set at deploy time; a Modal container has no git repository
+        return os.environ["FC_GIT_COMMIT"]
     try:
         return subprocess.run(
             ["git", "rev-parse", "--short", "HEAD"], cwd=PROJECT_ROOT, capture_output=True, text=True, check=True
@@ -238,16 +241,21 @@ def refit_winner(selection: Path, features: Features, out_root: Path = MODELS_DI
 
 def calibrate_run(run_dir: Path, features: Features, coverage: float = COVERAGE) -> Path:
     """Predict the calibration split, fit the conformal half-widths (``interval_widths.parquet``, added to
-    every later prediction of this run) and write ``published_model.json``: model version, training cutoff,
-    feature order and intervals together. Returns its path."""
+    every later prediction of this run) and write ``published_model.json``: where the weights are, how
+    to load and call the model, its training cutoff and intervals. It goes next to the run's
+    ``model_selection.json`` (into the run directory only for runs not refit from a selection).
+    Returns its path."""
     predict_run(run_dir, features, "cal")
     q = fit_intervals(pl.read_parquet(run_dir / "predictions_cal.parquet"), coverage)
     q.write_parquet(run_dir / "interval_widths.parquet")
     record = _record(run_dir)
     model = load_model(run_dir / "model")
+    selection = record["data"]["args"].get("selection")
     published = {
-        "model": record["model"],
+        "model": record["model"],  # load_model(weights) picks the class from model/model.json
         "version": record["run_id"],
+        "volume": os.environ.get("FC_DATA_VOLUME"),  # Modal Volume holding the run (None for local runs)
+        "weights": str((run_dir / "model").absolute()),  # load with load_model(Path(weights))
         "git_commit": record["git_commit"],
         "training_cutoff": record["data"]["train"]["last_issue_time"],  # last issue hour actually trained on
         "labels": record["labels"],
@@ -256,7 +264,7 @@ def calibrate_run(run_dir: Path, features: Features, coverage: float = COVERAGE)
         "intervals": q.to_dicts(),
         "calibration": record["evaluations"]["cal"]["data"],
     }
-    path = run_dir / "published_model.json"
+    path = (Path(selection).parent if selection else run_dir) / "published_model.json"
     path.write_text(json.dumps(published, indent=2, default=str))
     log.info("intervals (coverage %.2f):\n%s", coverage, q)
     return path
