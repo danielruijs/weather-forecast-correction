@@ -12,6 +12,7 @@ plan's three figures (§8). Reads ``metrics_test.parquet`` of every candidate an
 
 from __future__ import annotations
 
+import itertools
 import json
 import math
 from datetime import datetime, timedelta
@@ -110,7 +111,7 @@ def _spread(ys: list[float], gap: float) -> list[float]:
     """Label heights at least ``gap`` apart, as close as possible to ``ys`` (keeps their order)."""
     order = sorted(range(len(ys)), key=lambda i: ys[i])
     out = list(ys)
-    for a, b in zip(order, order[1:], strict=False):
+    for a, b in itertools.pairwise(order):
         out[b] = max(out[b], out[a] + gap)
     return out
 
