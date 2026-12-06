@@ -4,7 +4,7 @@
     uv run fc-train fit lstm --months 2025-03:2025-06 --param max_epochs=10 --param d_model=32
     uv run fc-train predict data/models/xgboost/<run_id> --split test --months 2025-03:2025-06
     uv run fc-train compare data/models/raw/<run_id> data/models/xgboost/<run_id> ...   # freeze the winner
-    uv run fc-train refit data/models/comparison/<id>/selection.json --months 2016-01:2024-11
+    uv run fc-train refit data/models/comparison/<id>/selection.json --months 2016-11:2024-11
     uv run fc-train calibrate data/models/<winner>/<refit_id> --months 2024-10:2025-11
     uv run fc-train tabpfn-bench --months 2025-03:2025-06 --station 98230 --label err_t2m_1h
     uv run fc-train tabpfn-download        # once: license + weights to data/tabpfn/
