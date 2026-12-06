@@ -201,7 +201,8 @@ def compare_runs(run_dirs: list[Path], out_root: Path = COMPARISONS_DIR, compari
         "git_commit": git_commit(),
         "rule": "rank_models: mean RMSE skill over the 8 outputs on validation hours every model predicts",
         "splits": next(iter(records.values()))["splits"],
-        "candidates": {r["model"]: str(d.resolve()) for d, r in records.items()},
+        # absolute, not resolve(): resolve follows the Modal volume mount to an internal path
+        "candidates": {r["model"]: str(d.absolute()) for d, r in records.items()},
         "ranking": ranking.to_dicts(),
         "winner": ranking["model"][0],
     }
@@ -218,7 +219,7 @@ def refit_winner(selection: Path, features: Features, out_root: Path = MODELS_DI
     sel = json.loads(selection.read_text())
     winner = sel["winner"]
     splits = Splits.from_json(sel["splits"])
-    data_args = {**(data_args or {}), "splits": "selection", "selection": str(selection.resolve())}
+    data_args = {**(data_args or {}), "splits": "selection", "selection": str(selection.absolute())}
     params: dict[str, Any] = {}
     start = splits.start
     if winner in sel["candidates"]:  # raw MEPS may win without being a candidate run
