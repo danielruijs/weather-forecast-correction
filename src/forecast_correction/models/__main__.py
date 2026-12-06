@@ -7,7 +7,7 @@
     uv run fc-train refit data/models/comparison/<id>/model_selection.json --months 2016-11:2024-11
     uv run fc-train calibrate data/models/<winner>/<refit_id> --months 2024-10:2025-11
     uv run fc-train tabpfn-bench --months 2025-03:2025-06 --station 98230 --label err_t2m_1h
-    uv run fc-train tabpfn-download        # once: license + weights to data/tabpfn/
+    uv run fc-train tabpfn-download        # once: license + weights to data/pretrained/tabpfn/
     uv run fc-train models
 """
 
@@ -119,7 +119,7 @@ def main() -> None:
     _data_args(p)
 
     sub.add_parser("models", help="list models and their config fields")
-    sub.add_parser("tabpfn-download", help="accept the TabPFN-3.5 license and download the weights to data/tabpfn/")
+    sub.add_parser("tabpfn-download", help="accept the TabPFN-3.5 license and download the weights to data/pretrained/tabpfn/")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 

@@ -16,7 +16,7 @@ prediction time and peak GPU memory, with the context and query row counts, and 
 stations x outputs, to check the plan's ~20 s per fit assumption.
 
 The weights are gated on Hugging Face: ``fc-train tabpfn-download`` accepts the TabPFN-3.5 license
-once (TabPFN opens a browser, or reads ``TABPFN_TOKEN``) and stores them in ``data/tabpfn/``
+once (TabPFN opens a browser, or reads ``TABPFN_TOKEN``) and stores them in ``data/pretrained/tabpfn/``
 (``TABPFN_MODEL_CACHE_DIR`` overrides).
 """
 
@@ -45,8 +45,8 @@ from forecast_correction.models.tabular import feature_columns, matrix
 
 # keep the built model in memory between fits instead of reloading the checkpoint per context
 os.environ.setdefault("TABPFN_MODEL_CACHE_SIZE", "1")
-# weights live next to the data (data/tabpfn/), so a local download is reused and can be uploaded to Modal
-os.environ.setdefault("TABPFN_MODEL_CACHE_DIR", str(DATA_DIR / "tabpfn"))
+# weights live next to the data (data/pretrained/tabpfn/), so a local download is reused and can be uploaded to Modal
+os.environ.setdefault("TABPFN_MODEL_CACHE_DIR", str(DATA_DIR / "pretrained" / "tabpfn"))
 
 N_STATIONS = 142  # plan §4, for the full-run estimate
 

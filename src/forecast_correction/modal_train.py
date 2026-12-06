@@ -5,7 +5,7 @@ Reads the raw data from the ``forecast-correction-raw`` Volume and writes featur
 TabPFN weights to ``forecast-correction-training`` (mounted as the data directory, so paths look like
 ``/data/features/...`` and ``/data/models/...``).
 
-    uv run modal run -m forecast_correction.modal_train::features --start 2016-11 --end 2026-11
+    uv run modal run -m forecast_correction.modal_train::build_features --start 2016-11 --end 2026-11
     uv run modal run --detach -m forecast_correction.modal_train::train --args "fit xgboost --months 2016-11:2024-11"
     uv run modal run --detach -m forecast_correction.modal_train::train_gpu --args "fit lstm --months 2016-11:2024-11"
     uv run modal volume ls forecast-correction-training /models
@@ -13,12 +13,12 @@ TabPFN weights to ``forecast-correction-training`` (mounted as the data director
 
 ``--args`` is any ``fc-train`` command line. ``--detach`` keeps the run going after the terminal
 closes. TabPFN needs its weights on the training Volume once (after ``fc-train tabpfn-download``
-locally): ``uv run modal volume put forecast-correction-training data/tabpfn /tabpfn``.
+locally): ``uv run modal volume put forecast-correction-training data/pretrained/tabpfn /pretrained/tabpfn``.
 """
 
 import modal
 
-DATA = "/data"  # training Volume; FC_DATA_DIR → features/, models/, tabpfn/
+DATA = "/data"  # training Volume; FC_DATA_DIR → features/, models/, pretrained/tabpfn/
 RAW = "/raw"  # raw Volume (holds raw/...); only read here, never committed
 
 app = modal.App("forecast-correction-train")
@@ -50,10 +50,20 @@ def _run(prog: str, args: str) -> None:
         training.commit()
 
 
-# ~1 s and ~1.3 GB per month (features/README.md): all months fit in one small container
+# ~25 s and ~1.3 GB per month on Modal; months are independent, so build_features runs one container per year
 @app.function(image=image, volumes=volumes, cpu=2, memory=8 * 1024, timeout=2 * 60 * 60)
 def features(start: str, end: str) -> None:
     _run("fc-features", f"build --start {start} --end {end}")
+
+
+@app.local_entrypoint()
+def build_features(start: str, end: str) -> None:
+    """Every month from ``start`` to ``end`` (YYYY-MM), one container per calendar year in parallel
+    (~5 min for 2016-11 … 2026-11 instead of ~50 in one container)."""
+    first, last = int(start[:4]), int(end[:4])
+    years = [(start if y == first else f"{y}-01", end if y == last else f"{y}-12") for y in range(first, last + 1)]
+    list(features.starmap(years))
+    print(f"built {start} … {end} in {len(years)} containers")
 
 
 # Full training data (~9.7M rows) is ~27 GB loaded (table + sequences) and fit_run holds the data

@@ -11,7 +11,7 @@ uv run fc-train fit raw --example                                  # smoke run o
 uv run fc-train fit xgboost --months 2025-03:2025-06 --stations 98230,188790
 uv run fc-train fit lstm --months 2025-03:2025-06 --param max_epochs=10
 uv run fc-train predict data/models/xgboost/<run_id> --split test --months 2025-03:2025-06
-uv run fc-train tabpfn-download                                    # once: accept the license, weights → data/tabpfn/
+uv run fc-train tabpfn-download                                    # once: accept the license, weights → data/pretrained/tabpfn/
 uv run fc-train tabpfn-bench --months 2025-03:2025-06 --station 98230 --label err_t2m_1h
 uv run pytest                    # fast tests;  uv run pytest -m fit  trains every model on small synthetic data
 ```
@@ -110,7 +110,7 @@ Full-data runs go to Modal (`forecast_correction/modal_train.py`): the same comm
 container, with features and runs on the `forecast-correction-training` Volume:
 
 ```
-uv run modal run -m forecast_correction.modal_train::features --start 2016-11 --end 2026-11
+uv run modal run -m forecast_correction.modal_train::build_features --start 2016-11 --end 2026-11
 uv run modal run --detach -m forecast_correction.modal_train::train --args "fit xgboost --months 2016-11:2024-11"
 uv run modal run --detach -m forecast_correction.modal_train::train_gpu --args "fit lstm --months 2016-11:2024-11"
 ```
