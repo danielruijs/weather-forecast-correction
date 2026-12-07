@@ -132,3 +132,92 @@ def test_ranking_refuses_duplicate_rows_and_no_common_hours():
     for pe in (0.0, 0.5):  # raw MEPS error 0: skill is NaN (0 / 0) or −inf
         with pytest.raises(ValueError, match="not finite"):
             rank_models(pl.concat([rows(m, "t2m", 1, [(0.0, pe, 0.0)]) for m in ("a", "b")]))
+
+
+def test_a_tie_with_raw_meps_goes_to_raw():
+    # "zero" predicts no error everywhere, so its RMSE equals raw MEPS's: score 0, and "a" < "raw"
+    r = rank_models(rows("a_zero", "t2m", 1, [(0.0, 0.0, 1.0), (0.0, 0.0, -1.0)]))
+    assert r["model"].to_list() == ["raw", "a_zero"]
+    assert r["score"].to_list() == pytest.approx([0.0, 0.0])
+
+
+def test_ranking_refuses_a_missing_candidate_or_a_lost_output():
+    a = pl.concat([rows("a", "t2m", 1, [(0.0, 0.5, 1.0)]), rows("a", "precip", 1, [(1.0, 0.5, 1.0)])])
+    b_t2m = rows("b", "t2m", 1, [(0.0, 0.2, 1.0)])
+    with pytest.raises(ValueError, match=r"no validation predictions for \['tabpfn'\]"):
+        rank_models(pl.concat([a, b_t2m]).filter(pl.col("variable") == "t2m"), models=["a", "b", "tabpfn"])
+    # b has no precip at all: precip would otherwise silently drop out of both scores
+    with pytest.raises(ValueError, match="precip"):
+        rank_models(pl.concat([a, b_t2m]))
+    b_null = rows("b", "precip", 1, [(1.0, None, 1.0)])  # present but no prediction: same failure
+    with pytest.raises(ValueError, match="precip"):
+        rank_models(pl.concat([a, b_t2m, b_null]))
+    assert rank_models(pl.concat([a, b_t2m, rows("b", "precip", 1, [(1.0, 0.9, 1.0)])]), models=["a", "b"])["outputs"].to_list() == [2, 2, 2]
+
+
+def test_intervals_without_calibration_are_infinite_and_missing_bounds_are_not_covered():
+    q = fit_intervals(rows("m", "t2m", 1, [(0.0, 0.0, float(i)) for i in range(1, 20)]))
+    t = add_intervals(pl.concat([rows("m", "t2m", 1, [(10.0, 1.0, 2.5)]), rows("other", "t2m", 1, [(10.0, 1.0, 2.5)])]), q)
+    other = t.filter(pl.col("model") == "other").row(0, named=True)
+    assert other["lower"] == -math.inf and other["upper"] == math.inf  # no calibration: same as too few rows
+    m = metrics(t.with_columns(pl.when(pl.col("model") == "m").then(None).otherwise(pl.col("upper")).alias("upper")))
+    mm = m.filter(pl.col("model") == "m").row(0, named=True)
+    assert mm["n"] == 1 and mm["n_interval"] == 0 and mm["coverage"] == 0.0
+
+
+def test_conformal_rank_is_exact_for_other_coverages():
+    cal = rows("m", "t2m", 1, [(0.0, 0.0, float(i)) for i in range(1, 20)])  # n = 19
+    q = lambda c: fit_intervals(cal, coverage=c).filter(pl.col("horizon_h") == 1, pl.col("variable") == "t2m")["q"][0]  # noqa: E731
+    assert q(0.95) == 19.0  # ceil(20 * 0.95) = 19
+    assert q(0.8) == 16.0   # ceil(20 * 0.8) = 16, though 20 * 0.8 = 16.000000000000004 in floats
+    assert q(0.5) == 10.0
+
+
+def test_metrics_report_rmse_skill():
+    m = metrics(rows("m", "t2m", 1, [(0.0, 0.5, 1.0), (0.0, 0.0, -1.0)])).row(0, named=True)
+    assert m["skill_rmse"] == pytest.approx(1 - math.sqrt((0.25 + 1.0) / 2) / 1.0)
+
+
+def test_a_tie_with_explicit_raw_rows_also_goes_to_raw():
+    hours = [(0.0, 0.0, 1.0), (0.0, 0.0, -1.0)]
+    r = rank_models(pl.concat([rows("raw", "t2m", 1, hours), rows("a", "t2m", 1, hours)]))
+    assert r["model"].to_list() == ["raw", "a"]
+
+
+def test_raw_need_not_have_rows_when_listed_as_a_candidate():
+    r = rank_models(rows("a", "t2m", 1, [(0.0, 0.9, 1.0)]), models=["a", "raw"])
+    assert r["model"].to_list() == ["a", "raw"]
+
+
+def test_ranking_refuses_empty_validation_rows():
+    with pytest.raises(ValueError, match="no hour"):
+        rank_models(rows("a", "t2m", 1, []))
+
+
+def test_precipitation_without_calibration_is_zero_to_infinity():
+    t = add_intervals(rows("m", "precip", 1, [(0.2, -0.1, 0.3)]), fit_intervals(rows("x", "t2m", 1, [])))
+    r = t.row(0, named=True)
+    assert r["lower"] == 0.0 and r["upper"] == math.inf
+    m = metrics(t).row(0, named=True)
+    assert m["coverage"] == 1.0 and m["n_interval"] == 1 and m["width"] == math.inf
+
+
+def test_calibration_skips_unscored_rows_and_rejects_bad_coverage():
+    cal = pl.concat([
+        rows("m", "t2m", 1, [(0.0, 0.0, 1.0)] * 3),
+        rows("m", "t2m", 1, [(0.0, None, 1.0), (0.0, float("nan"), 1.0), (float("nan"), 0.0, 1.0)]),
+    ])
+    q = fit_intervals(cal).filter(pl.col("variable") == "t2m", pl.col("horizon_h") == 1).row(0, named=True)
+    assert q["n"] == 3  # the same rows metrics scores
+    assert fit_intervals(rows("m", "t2m", 1, [])).is_empty()
+    for c in (0.0, 1.0, 1.5):
+        with pytest.raises(ValueError, match="coverage"):
+            fit_intervals(cal, coverage=c)
+
+
+def test_missing_prediction_rows_get_null_bounds_and_are_not_scored():
+    q = fit_intervals(rows("m", "t2m", 1, [(0.0, 0.0, float(i)) for i in range(1, 20)]))
+    t = add_intervals(rows("m", "t2m", 1, [(10.0, 1.0, 2.5), (10.0, None, 2.5)]), q)
+    assert t["lower"].null_count() == 1
+    m = metrics(t).row(0, named=True)
+    assert m["n"] == 1 and m["n_interval"] == 1 and m["coverage"] == 1.0

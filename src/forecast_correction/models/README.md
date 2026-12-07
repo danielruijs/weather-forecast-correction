@@ -64,7 +64,7 @@ before the split too (e.g. `--months` one month earlier), or the first days fall
 | `err`, `observed` | actual error and observation (null if unknown or live) |
 
 Metrics compare `pred_err` with `err`: `mae`, `rmse`, the same for raw MEPS (`mae_raw`, `rmse_raw`),
-`skill = 1 − mae / mae_raw`; for precipitation also `mae_wet`/`rmse_wet` and their raw versions (observed or forecast
+`skill = 1 − mae / mae_raw`, `skill_rmse = 1 − rmse / rmse_raw`; for precipitation also `mae_wet`/`rmse_wet` and their raw versions (observed or forecast
 > 0.1 mm) and `hit_rate` (rain/no-rain at 0.1 mm, corrected vs observed; `hit_rate_raw` for MEPS).
 
 ## Model selection and intervals
@@ -77,8 +77,11 @@ and mm/h count equally and no horizon dominates. RMSE, not MAE: most hours are d
 rewards a model that predicts no rain, while RMSE punishes missed showers. It also matches the
 squared-error training loss. MAE stays the headline metric in the result figures; the rain/no-rain
 hit rate is reported but does not decide. Highest score wins. Raw MEPS (score 0) is always in the
-ranking, so the winner must beat the uncorrected forecast; if `raw` comes first, no model does. The
-test year is never used to choose.
+ranking, so the winner must beat the uncorrected forecast; if `raw` comes first, no model does, and
+a tie with `raw` goes to `raw`. Pass `models=` (the expected candidates) so a candidate with no
+validation rows raises instead of dropping out; an output that loses every common hour (one model
+lacks it) also raises, rather than leaving the score averaged over fewer outputs. The test year is
+never used to choose.
 
 **Metric definitions:** wet hour = observed or raw MEPS precipitation > 0.1 mm. These are the same
 hours for every model, and `n_wet` is the denominator. `hit_rate` = share of all scored hours where
@@ -87,8 +90,10 @@ A group with no wet hours gets null wet metrics.
 
 **Intervals** (split conformal): `fit_intervals(cal_rows)` gives `q` per model × output as the
 ⌈(n + 1) · 0.9⌉-th smallest |err − pred_err| on the calibration year. If n is too small for that
-rank, `q` is inf. `add_intervals(rows, q)` sets `lower`/`upper` = forecast + pred_err ± q, with
-precipitation's lower bound clipped at 0. `metrics` then also reports `coverage` and mean `width`.
+rank, or the model or output has no calibration rows, `q` is inf. `add_intervals(rows, q)` sets
+`lower`/`upper` = forecast + pred_err ± q, with precipitation's lower bound clipped at 0.
+`metrics` then also reports `coverage` (over all scored hours; an hour without bounds counts as not
+covered), `n_interval` (hours with bounds) and mean `width`.
 
 ## Models
 

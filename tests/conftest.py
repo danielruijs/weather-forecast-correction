@@ -1,5 +1,12 @@
 """Synthetic features with the real schema (taken from the committed example), for model tests."""
 
+import os
+
+# On macOS, torch and xgboost each bring their own OpenMP runtime; training a torch model and then
+# XGBoost in one process deadlocks in libomp (`pytest -m fit` hangs at the xgboost test). One thread
+# avoids it. Must be set before torch or xgboost is imported; an explicit value is kept.
+os.environ.setdefault("OMP_NUM_THREADS", "1")
+
 from datetime import UTC, datetime, timedelta
 
 import numpy as np
