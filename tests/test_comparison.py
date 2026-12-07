@@ -83,11 +83,11 @@ def test_compare_refit_calibrate_and_test(fake_features, tmp_path):
     )
     stations.write_parquet(tmp_path / "stations.parquet")
     out = report(sel_path, refit, tmp_path, stations_path=tmp_path / "stations.parquet")
-    for name in ("test_metrics.md", "mae_by_horizon.png", "station_week.png", "station_map.png"):
+    for name in ("test_metrics.md", "mae_by_horizon.png", "station_week.png", "station_week_precip.png", "station_map.png"):
         assert (out / name).stat().st_size > 0
     table = pl.read_parquet(out / "test_metrics.parquet")
     assert table["label"].n_unique() == 4 and table["training_cutoff"].is_not_null().all()
-    assert f"{sel['winner']} (refit)" in (out / "test_metrics.md").read_text()
+    assert f"{sel['winner']} (refit, published)" in (out / "test_metrics.md").read_text()
 
 
 def test_compare_refuses_runs_on_different_splits(fake_features, tmp_path):
