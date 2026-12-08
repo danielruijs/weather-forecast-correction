@@ -32,6 +32,8 @@ def test_dashboard():
     assert fresh.get("/api/stations/1").json()["forecasts"][0]["temperature_c"] == {"raw": 3.2, "corrected": 2.8}
     assert fresh.get("/api/stations/2").status_code == 404
     assert client({}, ISSUED).get("/api/stations").json() == []
+    assert client({"performance": {"days": 7, "by_horizon": []}}, ISSUED).get("/api/performance").json() == {"days": 7, "by_horizon": []}
+    assert client({}, ISSUED).get("/api/performance").json() is None
 
 
 

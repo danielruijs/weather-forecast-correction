@@ -26,9 +26,10 @@ from forecast_correction.config import MODELS_DIR, PREDICTIONS_DIR
 from forecast_correction.features.builder import HORIZONS, SEQ_CHANNELS, TARGET_VARS, Features, build_live
 from forecast_correction.features.sources import load_observations
 from forecast_correction.models.base import Model, load_model
-from forecast_correction.models.predictions import add_intervals, to_predictions
+from forecast_correction.models.predictions import add_intervals, metrics, to_predictions
 
 HISTORY = timedelta(hours=24)  # recent_history: issued forecasts whose target lies in the last 24 h
+PERFORMANCE = timedelta(days=7)  # performance and timeline: forecasts verified over the last 7 days
 VAR_KEYS = {"t2m": "temperature_c", "precip": "precipitation_mm_h"}
 KEY = ["station_id", "issue_time", "variable", "horizon_h"]
 OBS_CHANNELS = [i for i, c in enumerate(SEQ_CHANNELS) if c.startswith("obs_")]
@@ -134,8 +135,8 @@ def issue_hour(t: datetime, root: Path = PREDICTIONS_DIR, models_dir: Path = MOD
 # --- dashboard cache -------------------------------------------------------------------------
 
 
-def _num(x: float | None) -> float | None:
-    return None if x is None or not math.isfinite(x) else round(float(x), 2)  # JSON has no inf/NaN
+def _num(x: float | None, digits: int = 2) -> float | None:
+    return None if x is None or not math.isfinite(x) else round(float(x), digits)  # JSON has no inf/NaN
 
 
 def _iso(t: datetime) -> str:
@@ -163,32 +164,65 @@ def _items(rows: pl.DataFrame, history: bool) -> dict[int, list[dict]]:
     return out
 
 
-def cache_entries(current: pl.DataFrame, history: pl.DataFrame, stations: pl.DataFrame) -> dict[str, object]:
-    """``station:<id>`` for every station in ``current`` (one issue hour) and the ``stations`` list."""
+def _performance(rows: pl.DataFrame, by: tuple[str, ...]) -> pl.DataFrame:
+    """``metrics`` over the verified rows: MAE of raw MEPS (``mae_raw``) and of the corrected forecast (``mae``),
+    and how often the observation fell inside the 90 % interval (``coverage``)."""
+    return metrics(rows.with_columns(err=pl.col("observed") - pl.col("forecast")), by=by)
+
+
+def _by_horizon(m: pl.DataFrame) -> list[dict]:
+    out: dict[int, dict] = {}
+    for r in m.iter_rows(named=True):
+        item = out.setdefault(r["horizon_h"], {"horizon_h": r["horizon_h"]})
+        item[VAR_KEYS[r["variable"]]] = {"n": r["n"], "mae_raw": _num(r["mae_raw"], 3), "mae_corrected": _num(r["mae"], 3), "coverage": _num(r["coverage"], 3)}
+    return [out[h] for h in sorted(out)]
+
+
+def cache_entries(current: pl.DataFrame, history: pl.DataFrame, stations: pl.DataFrame, week: pl.DataFrame | None = None) -> dict[str, object]:
+    """``station:<id>`` for every station in ``current`` (one issue hour), the ``stations`` list and the all-station
+    ``performance``. ``week``: archived rows with targets in the performance window (scored where observed)."""
+    week = history.clear() if week is None else week
     forecasts, past = _items(current, False), _items(history, True)
+    timeline = _items(week.filter(pl.col("horizon_h") == 1), True)
+    station_perf = _performance(week, ("station_id", "variable", "horizon_h"))
     issued_at, version = _iso(current["issue_time"][0]), f"{current['model'][0]}-{current['model_version'][0]}"
+    days = PERFORMANCE.days
     entries: dict[str, object] = {
-        f"station:{s}": {"station_id": str(s), "issued_at": issued_at, "model_version": version, "forecasts": fs, "recent_history": past.get(s, [])}
+        f"station:{s}": {
+            "station_id": str(s), "issued_at": issued_at, "model_version": version, "forecasts": fs,
+            "recent_history": past.get(s, []),
+            "performance": {"days": days, "by_horizon": _by_horizon(station_perf.filter(pl.col("station_id") == s))},
+            "timeline": timeline.get(s, []),
+        }
         for s, fs in forecasts.items()
     }
     listed = stations.filter(pl.col("station_id").is_in(list(forecasts))).sort("name")
     entries["stations"] = [{"station_id": str(r["station_id"]), "name": r["name"], "lat": r["lat"], "lon": r["lon"]} for r in listed.iter_rows(named=True)]
+    scored = week.filter(pl.col("observed").is_not_null())
+    entries["performance"] = {"days": days, "stations": scored["station_id"].n_unique(), "by_horizon": _by_horizon(_performance(week, ("variable", "horizon_h")))}
     return entries
 
 
+def _archived(root: Path, start: datetime, end: datetime, like: pl.DataFrame) -> pl.DataFrame:
+    """Issued rows of the hours in [start, end] with their observation (null until verified)."""
+    parts = []
+    for t, path in _issued_files(root, start, end):
+        rows = pl.read_parquet(path)
+        v = issue_path(root, t, "verified")
+        parts.append(rows.join(pl.read_parquet(v), on=KEY, how="left") if v.exists() else rows.with_columns(observed=pl.lit(None, pl.Float32)))
+    return pl.concat(parts) if parts else like.clear().with_columns(observed=pl.lit(None, pl.Float32))
+
+
 def latest_entries(stations: pl.DataFrame, root: Path = PREDICTIONS_DIR) -> dict[str, object]:
-    """Cache entries from the archive: the newest issued hour, plus every issued forecast whose target lies
-    in the 24 h up to it, with its observation where verified."""
+    """Cache entries from the archive: the newest issued hour; every issued forecast whose target lies in the
+    24 h up to it (with its observation where verified); and the forecasts verified over the 7 days up to it."""
     newest = max((root / "issued").glob("*/*/*/*Z.parquet"), default=None)
     if newest is None:
         raise FileNotFoundError(f"nothing issued under {root / 'issued'}")
     current = pl.read_parquet(newest)
     latest = current["issue_time"][0]
-    parts = []
-    for t, path in _issued_files(root, latest - HISTORY - timedelta(hours=max(HORIZONS)), latest - timedelta(hours=1)):
-        rows = pl.read_parquet(path)
-        v = issue_path(root, t, "verified")
-        rows = rows.join(pl.read_parquet(v), on=KEY, how="left") if v.exists() else rows.with_columns(observed=pl.lit(None, pl.Float32))
-        parts.append(rows.filter(pl.col("target_time").is_between(latest - HISTORY, latest, closed="right")))
-    history = pl.concat(parts) if parts else current.clear().with_columns(observed=pl.lit(None, pl.Float32))
-    return cache_entries(current, history, stations)
+    rows = _archived(root, latest - PERFORMANCE - timedelta(hours=max(HORIZONS)), latest - timedelta(hours=1), current)
+    rows = rows.filter(pl.col("target_time") <= latest)
+    history = rows.filter(pl.col("target_time") > latest - HISTORY)
+    week = rows.filter(pl.col("target_time") > latest - PERFORMANCE)
+    return cache_entries(current, history, stations, week)

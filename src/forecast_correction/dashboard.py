@@ -12,6 +12,10 @@ Cache contract (Dict `forecast-correction-dashboard`), written by #13:
     `raw`, `corrected` and `interval_90` (`[lo, hi]`; null or absent = not available yet).
   - `recent_history[]`: earlier issued forecasts, the same items plus `issued_at`, and each
     variable also has `observed` (null until the observation arrives).
+  - `performance`: `{"days": 7, "by_horizon": [{"horizon_h": 1, "temperature_c": {"n", "mae_raw",
+    "mae_corrected", "coverage"}, "precipitation_mm_h": {...}}]}` over the forecasts verified in that window.
+  - `timeline[]`: the +1 h forecasts of that window, as `recent_history` items (for the chart over time).
+- `"performance"`: the same `performance` over all stations, plus `"stations"`: how many were scored.
 
 Times are ISO 8601 in UTC with `Z` (a naive time breaks `stale` and the page). Numbers are finite or
 null: JSON has no inf or NaN, so an infinite conformal half-width (`q = inf`) is written as a null interval.
@@ -58,6 +62,10 @@ def create_app(cache: Mapping, now: Callable[[], datetime] = lambda: datetime.no
     def stations() -> list[dict]:
         return cache.get("stations", [])
 
+    @app.get("/api/performance")
+    def performance() -> dict | None:
+        return cache.get("performance")
+
     @app.get("/api/stations/{station_id}")
     def station(station_id: str) -> dict:
         entry = cache.get(f"station:{station_id}")
@@ -83,6 +91,8 @@ PAGE = """<!doctype html>
   .stale { background: #fff3cd; } .missing { background: #f8d7da; }
   .pending { color: #888; font-style: italic; }
   .meta { color: #555; }
+  .better { color: #198754; font-weight: 600; } .worse { color: #dc3545; }
+  .scroll { overflow-x: auto; }
   svg { display: block; margin-bottom: .25rem; }
   #map { height: 420px; margin: 1rem 0; border-radius: 4px; }
 </style>
@@ -99,7 +109,7 @@ PAGE = """<!doctype html>
 <script>
 const VARS = [["temperature_c", "Temperature (°C)"], ["precipitation_mm_h", "Precipitation (mm/h)"]];
 const esc = s => String(s).replace(/[&<>"']/g, c => "&#" + c.charCodeAt(0) + ";");
-const num = v => v == null ? '<span class="pending">pending</span>' : (+v).toFixed(1);
+const num = (v, d = 1) => v == null ? '<span class="pending">pending</span>' : (+v).toFixed(d);
 const iv = v => v && v.interval_90 ? num(v.interval_90[0]) + " – " + num(v.interval_90[1]) : '<span class="pending">pending</span>';
 const time = t => new Date(t).toISOString().slice(0, 16).replace("T", " ") + " UTC";
 
@@ -122,6 +132,45 @@ function chart(fs, key) {  // raw and corrected across horizons, with the 90 % b
     '<div class="meta">dashed grey: raw MEPS · blue: corrected · bar: 90 % interval</div>';
 }
 
+const D = { temperature_c: 1, precipitation_mm_h: 2 };  // decimals shown
+const sgn = (v, d) => v == null ? '<span class="pending">pending</span>' : (v > 0 ? "+" : "") + (+v).toFixed(d);
+function errs(x, k) {  // forecast minus observation, raw and corrected; the smaller one in green
+  if (x.observed == null) return '<td><span class="pending">pending</span></td><td><span class="pending">pending</span></td>';
+  const er = x.raw == null ? null : x.raw - x.observed, ec = x.corrected == null ? null : x.corrected - x.observed;
+  const best = er == null || ec == null || Math.abs(ec) === Math.abs(er) ? "" : Math.abs(ec) < Math.abs(er) ? "c" : "r";
+  return "<td" + (best === "r" ? ' class="better"' : "") + ">" + sgn(er, D[k]) + "</td><td" + (best === "c" ? ' class="better"' : "") + ">" + sgn(ec, D[k]) + "</td>";
+}
+
+function perfTable(p) {  // MAE of raw MEPS vs the corrected forecast per horizon, and 90 % interval coverage
+  if (!p || !p.by_horizon || !p.by_horizon.length) return '<p class="pending">Nothing verified yet: a forecast is scored once its target hour has been observed.</p>';
+  return "<table><tr><th>Horizon</th>" + VARS.map(([, l]) => '<th colspan="5">' + l + "</th>").join("") + "</tr><tr><th></th>" +
+    VARS.map(() => "<th>Hours</th><th>MAE raw</th><th>MAE corrected</th><th>Better by</th><th>In 90 %</th>").join("") + "</tr>" +
+    p.by_horizon.map(r => "<tr><td>+" + r.horizon_h + " h</td>" + VARS.map(([k]) => {
+      const s = r[k];
+      if (!s) return '<td colspan="5" class="pending">no data</td>';
+      const gain = s.mae_raw ? (1 - s.mae_corrected / s.mae_raw) * 100 : null;
+      return "<td>" + s.n + "</td><td>" + num(s.mae_raw, D[k]) + "</td><td>" + num(s.mae_corrected, D[k]) + '</td><td class="' + (gain > 0 ? "better" : gain < 0 ? "worse" : "") + '">' +
+        (gain == null ? "–" : (gain > 0 ? "+" : "") + gain.toFixed(0) + " %") + "</td><td>" + (s.coverage == null ? "–" : (100 * s.coverage).toFixed(0) + " %") + "</td>";
+    }).join("") + "</tr>").join("") + "</table>";
+}
+
+function timeline(pts, key) {  // +1 h forecasts against the observation over the performance window
+  const ok = pts.filter(p => p[key].observed != null);
+  if (ok.length < 2) return "";
+  const W = 720, H = 160, P = 28;
+  const ts = ok.map(p => Date.parse(p.target_at)), t0 = Math.min(...ts), t1 = Math.max(...ts);
+  const ys = ok.flatMap(p => [p[key].raw, p[key].corrected, p[key].observed]).filter(v => v != null);
+  const lo = Math.min(...ys), hi = Math.max(...ys), span = hi - lo || 1;
+  const x = t => P + (t - t0) / ((t1 - t0) || 1) * (W - 2 * P), y = v => H - P - (v - lo) / span * (H - 2 * P);
+  const line = (k, style) => '<polyline fill="none" ' + style + ' points="' + ok.filter(p => p[key][k] != null).map(p => x(Date.parse(p.target_at)) + "," + y(p[key][k])).join(" ") + '"/>';
+  return '<svg width="' + W + '" height="' + H + '" role="img" aria-label="+1 h forecasts and observations over time">' +
+    line("raw", 'stroke="#888" stroke-dasharray="4 3"') + line("corrected", 'stroke="#0d6efd"') + line("observed", 'stroke="#222" stroke-width="2"') +
+    '<text x="2" y="12" font-size="11">' + hi.toFixed(D[key]) + '</text><text x="2" y="' + (H - P) + '" font-size="11">' + lo.toFixed(D[key]) + "</text>" +
+    '<text x="' + P + '" y="' + (H - 6) + '" font-size="11">' + time(ok[0].target_at) + '</text><text x="' + (W - P) + '" y="' + (H - 6) + '" font-size="11" text-anchor="end">' + time(ok[ok.length - 1].target_at) + "</text></svg>" +
+    '<div class="meta">+1 h forecasts · black: observed · dashed grey: raw MEPS · blue: corrected</div>';
+}
+
+let ALL = null;  // all-station performance, fetched once
 function render(d) {
   const fs = [...d.forecasts].sort((a, b) => a.horizon_h - b.horizon_h);
   let h = '<p class="meta">Issued ' + time(d.issued_at) + " · model " + esc(d.model_version) + "</p>";
@@ -130,12 +179,18 @@ function render(d) {
     h += "<h2>" + label + "</h2>" + chart(fs, key) + "<table><tr><th>Target</th><th>Horizon</th><th>Raw</th><th>Corrected</th><th>90 % interval</th></tr>" +
       fs.map(f => "<tr><td>" + time(f.target_at) + "</td><td>+" + f.horizon_h + " h</td><td>" + num(f[key].raw) + "</td><td>" + num(f[key].corrected) + "</td><td>" + iv(f[key]) + "</td></tr>").join("") + "</table>";
   }
+  const days = (d.performance || ALL || {}).days || 7;
+  h += "<h2>How the forecasts did (last " + days + " days)</h2><h3>This station</h3>" + perfTable(d.performance);
+  const tl = [...(d.timeline || [])].sort((a, b) => a.target_at.localeCompare(b.target_at));
+  for (const [key, label] of VARS) { const c = timeline(tl, key); if (c) h += "<h3>" + label + "</h3>" + c; }
+  h += "<h3>All stations" + (ALL && ALL.stations ? " (" + ALL.stations + ")" : "") + "</h3>" + perfTable(ALL);
   h += "<h2>Recent forecasts vs observations</h2>";
   if (!d.recent_history.length) h += '<p class="pending">No history yet: observations arrive after the target hour.</p>';
-  else h += "<table><tr><th>Target</th><th>Horizon</th><th>Issued</th>" + VARS.map(([, l]) => '<th colspan="4">' + l + "</th>").join("") + "</tr>" +
-    "<tr><th></th><th></th><th></th>" + VARS.map(() => "<th>Raw</th><th>Corrected</th><th>90 %</th><th>Observed</th>").join("") + "</tr>" +
+  else h += '<p class="meta">Error = forecast − observed; the smaller of raw and corrected is green.</p>' +
+    '<div class="scroll"><table><tr><th>Target</th><th>Horizon</th><th>Issued</th>' + VARS.map(([, l]) => '<th colspan="5">' + l + "</th>").join("") + "</tr>" +
+    "<tr><th></th><th></th><th></th>" + VARS.map(() => "<th>Raw</th><th>Corrected</th><th>Observed</th><th>Raw error</th><th>Corrected error</th>").join("") + "</tr>" +
     [...d.recent_history].sort((a, b) => b.target_at.localeCompare(a.target_at) || a.horizon_h - b.horizon_h).map(r => "<tr><td>" + time(r.target_at) + "</td><td>+" + r.horizon_h + " h</td><td>" + time(r.issued_at) + "</td>" +
-      VARS.map(([k]) => "<td>" + num(r[k].raw) + "</td><td>" + num(r[k].corrected) + "</td><td>" + iv(r[k]) + "</td><td>" + num(r[k].observed) + "</td>").join("") + "</tr>").join("") + "</table>";
+      VARS.map(([k]) => "<td>" + num(r[k].raw, D[k]) + "</td><td>" + num(r[k].corrected, D[k]) + "</td><td>" + num(r[k].observed, D[k]) + "</td>" + errs(r[k], k)).join("") + "</tr>").join("") + "</table></div>";
   return h;
 }
 
@@ -153,7 +208,8 @@ async function show(id) {
   out.innerHTML = r.ok ? render(await r.json()) : '<div class="banner missing">No forecast issued yet for this station.</div>';
 }
 (async () => {
-  const list = await (await fetch("api/stations")).json();
+  const [list, all] = await Promise.all([fetch("api/stations").then(r => r.json()), fetch("api/performance").then(r => r.json())]);
+  ALL = all;
   if (!list.length) { out.innerHTML = '<div class="banner missing">No stations in the cache yet.</div>'; return; }
   list.sort((a, b) => (a.name || a.station_id).localeCompare(b.name || b.station_id));
   sel.innerHTML = list.map(s => '<option value="' + esc(s.station_id) + '">' + esc(s.name ? s.name + " (" + s.station_id + ")" : s.station_id) + "</option>").join("");

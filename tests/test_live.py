@@ -82,6 +82,16 @@ def test_issue_archive_verify_and_cache(tmp_path):
         "precipitation_mm_h": {**past[0]["precipitation_mm_h"], "observed": 0.3},
     }]
 
+    # scored on the verified hours: raw model, so corrected = raw for temperature
+    perf = e["performance"]["by_horizon"]
+    assert e["performance"]["days"] == 7 and [p["horizon_h"] for p in perf] == [1]
+    t = perf[0]["temperature_c"]
+    assert t["n"] == 1 and t["mae_raw"] == t["mae_corrected"]
+    assert math.isclose(t["mae_raw"], abs(5.5 - past[0]["temperature_c"]["raw"]), abs_tol=0.01)
+    assert [x["target_at"] for x in e["timeline"]] == ["2025-03-02T13:00:00Z"]
+    everyone = entries["performance"]["by_horizon"][0]
+    assert everyone["temperature_c"]["n"] == 1 and everyone["precipitation_mm_h"]["n"] == 2 and entries["performance"]["stations"] == 2
+
     # the dashboard serves the entries as they are
     api = TestClient(create_app(entries, now=lambda: t1)).get("/api/stations/1000").json()
     assert api == {**e, "stale": False}
