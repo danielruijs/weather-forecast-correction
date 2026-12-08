@@ -15,7 +15,8 @@ under ``station:98230``; it overwrites both, so don't run it once #13 fills the 
 
 import modal
 
-from forecast_correction.dashboard import DICT_NAME, EXAMPLE, create_app
+from forecast_correction.config import DICT_NAME
+from forecast_correction.dashboard import EXAMPLE, create_app
 
 app = modal.App("forecast-correction-web")
 dashboard = modal.Dict.from_name(DICT_NAME, create_if_missing=True)

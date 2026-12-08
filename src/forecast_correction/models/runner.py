@@ -25,7 +25,7 @@ from typing import Any
 import numpy as np
 import polars as pl
 
-from forecast_correction.config import DATA_DIR, git_commit
+from forecast_correction.config import MODELS_DIR, git_commit
 from forecast_correction.features.builder import LABELS, Features
 from forecast_correction.models.base import (
     load_model,
@@ -46,7 +46,6 @@ from forecast_correction.models.predictions import (
 )
 
 log = logging.getLogger(__name__)
-MODELS_DIR = DATA_DIR / "models"
 COMPARISONS_DIR = MODELS_DIR / "comparison"
 
 

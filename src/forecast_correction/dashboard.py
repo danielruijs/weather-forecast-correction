@@ -24,8 +24,6 @@ from datetime import UTC, datetime, timedelta
 
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import HTMLResponse
-
-DICT_NAME = "forecast-correction-dashboard"
 STALE_AFTER = timedelta(hours=2)  # issued hourly, so two hours without a new forecast means the predictor is behind
 
 # the example response agreed in #14 (numbers illustrative; production has all four horizons)
