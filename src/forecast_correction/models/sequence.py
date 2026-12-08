@@ -21,6 +21,7 @@ and the column order, so it can be reloaded and predict on its own.
 
 from __future__ import annotations
 
+import logging
 import math
 import time
 from dataclasses import asdict, dataclass
@@ -38,6 +39,8 @@ from forecast_correction.features.builder import (
 )
 from forecast_correction.models.base import Config, Model, pick_device
 from forecast_correction.models.tabular import matrix
+
+log = logging.getLogger(__name__)
 
 # channels that can be missing get a "present" flag; meps_lead and the hour encodings carry no gaps of their own
 MASKED_CHANNELS = tuple(i for i, c in enumerate(SEQ_CHANNELS) if c.startswith(("obs_", "meps_")) and c != "meps_lead")
@@ -214,6 +217,8 @@ class SequenceModel(Model):
         self.history = []
         t_start = time.perf_counter()
         replay = cfg.lr_schedule if cfg.lr_schedule and not has_val else None
+        if cfg.lr_schedule and has_val:
+            log.warning("lr_schedule is ignored: with a validation split the plateau schedule sets the learning rate")
         for epoch in range(cfg.max_epochs):
             if replay:
                 for group in opt.param_groups:

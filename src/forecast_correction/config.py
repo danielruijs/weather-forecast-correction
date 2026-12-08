@@ -19,14 +19,15 @@ CODE_PATHS = ("src", "pyproject.toml", "uv.lock")
 
 def git_commit(root: Path = PROJECT_ROOT) -> str | None:
     """The code version for run records: the short commit, ``FC_GIT_COMMIT`` when set (a Modal container
-    has no git repository), plus ``-dirty`` when code under ``CODE_PATHS`` has uncommitted changes, since
-    those changes are what runs (Modal uploads the working tree). None outside a git checkout."""
+    has no git repository), plus ``-dirty`` when code under ``CODE_PATHS`` has uncommitted changes or
+    new files not ignored by git, since those are what runs (Modal uploads the working tree). None
+    outside a git checkout."""
     if os.environ.get("FC_GIT_COMMIT"):
         return os.environ["FC_GIT_COMMIT"]
     try:
         head = subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=root, capture_output=True, text=True, check=True)
         status = subprocess.run(
-            ["git", "status", "--porcelain", "--untracked-files=no", "--", *CODE_PATHS],
+            ["git", "status", "--porcelain", "--untracked-files=normal", "--", *CODE_PATHS],
             cwd=root, capture_output=True, text=True, check=True,
         )
     except (OSError, subprocess.CalledProcessError):

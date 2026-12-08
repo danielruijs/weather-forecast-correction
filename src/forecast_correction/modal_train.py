@@ -17,9 +17,19 @@ closes. TabPFN needs its weights on the training Volume once (after ``fc-train t
 locally): ``uv run modal volume put forecast-correction-training data/pretrained/tabpfn /pretrained/tabpfn``.
 """
 
+import warnings
+
 import modal
 
 from forecast_correction.config import git_commit
+
+
+def _code_version() -> str:
+    """The commit to bake into the image; loud when it cannot be found (no git or no checkout)."""
+    version = git_commit()
+    if version is None:
+        warnings.warn("no git commit found: runs on this image record git_commit 'unknown'", stacklevel=2)
+    return version or "unknown"
 
 DATA = "/data"  # training Volume; FC_DATA_DIR → features/, models/, pretrained/tabpfn/
 RAW = "/raw"  # raw Volume (holds raw/...); only read here, never committed
@@ -36,7 +46,7 @@ image = (
         "FC_DATA_VOLUME": "forecast-correction-training",
         # the code version, recorded in run.json and published_model.json (no git in the container, which
         # imports this file too); "-dirty" when the uploaded working tree has uncommitted code changes
-        "FC_GIT_COMMIT": (git_commit() or "unknown") if modal.is_local() else "",
+        "FC_GIT_COMMIT": _code_version() if modal.is_local() else "",
     })
     .add_local_python_source("forecast_correction")
 )

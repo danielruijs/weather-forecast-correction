@@ -234,13 +234,16 @@ def refit_winner(selection: Path, features: Features, out_root: Path = MODELS_DI
     data_args = {**(data_args or {}), "splits": "selection", "selection": str(selection.absolute())}
     params: dict[str, Any] = {}
     start = splits.start
-    if winner in sel["candidates"]:  # raw MEPS may win without being a candidate run
-        rec = _record(Path(sel["candidates"][winner]))
-        params = rec["config"] | model_class(winner).refit_config(rec["fit_info"])
-        # plan splits have no start: the winner's first training hour is where train begins
+    # raw MEPS may win without being a candidate run; then the candidates (all on the same splits and
+    # stations, checked by compare_runs) say which stations and first training hour the comparison used
+    ref = sel["candidates"].get(winner) or next(iter(sel["candidates"].values()), None)
+    if ref is not None:
+        rec = _record(Path(ref))
+        check_stations(rec, data_args)
+        # plan splits have no start: the first training hour is where train begins
         start = start or datetime.fromisoformat(rec["data"]["train"]["first_issue_time"])
-        if not same_stations(data_args.get("stations"), rec["data"]["args"].get("stations")):
-            raise ValueError(f"the winner was fit on stations {rec['data']['args'].get('stations')}, not {data_args.get('stations')}")
+        if winner in sel["candidates"]:
+            params = rec["config"] | model_class(winner).refit_config(rec["fit_info"])
     t = features.table["issue_time"]
     if t.max() < splits.val_end - H or (start is not None and t.min() > start):
         raise ValueError(f"loaded data ({t.min()} … {t.max()}) do not cover train + validation; load all their months")
@@ -262,7 +265,7 @@ def _apply_intervals(run_dir: Path, q: pl.DataFrame) -> None:
         met.write_parquet(run_dir / f"metrics_{split}.parquet")
         if split in record.get("evaluations", {}):
             record["evaluations"][split]["metrics"] = met.to_dicts()
-        elif split == "val" and "val" in record:
+        if split == "val" and "val" in record:  # fit_run's own validation evaluation
             record["val"]["metrics"] = met.to_dicts()
     (run_dir / "run.json").write_text(json.dumps(record, indent=2, default=str))
 
@@ -276,8 +279,18 @@ def calibrate_run(run_dir: Path, features: Features, coverage: float = COVERAGE,
     refuses stations other than the run was fit on. Safe to run again: the old intervals are removed
     before the calibration split is predicted."""
     check_stations(_record(run_dir), data_args)
-    (run_dir / "interval_widths.parquet").unlink(missing_ok=True)  # predictions_cal must not use an old q
-    predict_run(run_dir, features, "cal")
+    # predictions_cal must not use an old q; it is moved aside (not deleted) so a failed calibration
+    # leaves the run as it was
+    widths, old = run_dir / "interval_widths.parquet", run_dir / "interval_widths.previous.parquet"
+    if widths.exists():
+        widths.replace(old)
+    try:
+        predict_run(run_dir, features, "cal")
+    except BaseException:
+        if old.exists():
+            old.replace(widths)
+        raise
+    old.unlink(missing_ok=True)
     q = fit_intervals(pl.read_parquet(run_dir / "predictions_cal.parquet"), coverage)
     q.write_parquet(run_dir / "interval_widths.parquet")
     _apply_intervals(run_dir, q)

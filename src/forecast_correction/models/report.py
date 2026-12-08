@@ -171,10 +171,14 @@ def station_week(pred: pl.DataFrame, path: Path, station: int, week: datetime, v
         ax.plot(t, g[col], color=color, linewidth=2 if col != "observed" else 1.5, label=label)
     # direct labels at the line ends, spread so they never overlap; a line with no value that week
     # (station outage, or no prediction for this station) has no label
-    ends = [(label, v[-1]) for col, label, _ in series if len(v := g[col].drop_nulls().drop_nans())]
+    ends = []
+    for col, label, _ in series:
+        last = g.filter(pl.col(col).is_not_null() & pl.col(col).is_not_nan()).tail(1)
+        if last.height:  # labelled where the line ends, which is earlier when the series stops early
+            ends.append((label, last["target_time"][0], last[col][0]))
     lo, hi = ax.get_ylim()
-    for (label, _), y in zip(ends, _spread([y for _, y in ends], (hi - lo) * 0.06), strict=True):
-        ax.annotate(label, (t[-1], y), xytext=(6, 0), textcoords="offset points", va="center", fontsize=8, color=INK)
+    for (label, x, _), y in zip(ends, _spread([y for *_, y in ends], (hi - lo) * 0.06), strict=True):
+        ax.annotate(label, (x, y), xytext=(6, 0), textcoords="offset points", va="center", fontsize=8, color=INK)
     ax.set_ylabel(f"{NAMES[variable]} ({UNITS[variable]})", color=INK_2)
     where = f"{name} ({station})" if name else f"Station {station}"
     ax.set_title(f"{model} vs raw MEPS: {where}, week of {week:%Y-%m-%d}, {NAMES[variable].lower()} +{horizon} h",

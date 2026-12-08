@@ -175,7 +175,7 @@ def test_compare_refuses_a_candidate_with_an_empty_predictions_file(fake_feature
 
 
 def test_calibrate_replaces_old_intervals_everywhere(fake_features, tmp_path):
-    f, _, _, sel_path = _flow(fake_features, tmp_path)
+    f, splits, _, sel_path = _flow(fake_features, tmp_path)
     refit = refit_winner(sel_path, f, tmp_path / "refit")
     predict_run(refit, f, "test")  # before calibrate: no intervals yet
     assert "lower" not in pl.read_parquet(refit / "predictions_test.parquet").columns
@@ -202,6 +202,37 @@ def test_calibrate_replaces_old_intervals_everywhere(fake_features, tmp_path):
 
     calibrate_run(refit, f)  # again: the same intervals, not built on the previous ones
     assert pl.read_parquet(refit / "interval_widths.parquet").equals(q1)
+
+    # a calibration that fails (data without the calibration year) leaves the run as it was
+    no_cal = subset(f, (f.table["issue_time"] < splits.val_end).to_numpy())
+    with pytest.raises(ValueError, match="no rows for split 'cal'"):
+        calibrate_run(refit, no_cal)
+    assert pl.read_parquet(refit / "interval_widths.parquet").equals(q1)
+    assert not (refit / "interval_widths.previous.parquet").exists()
+
+
+def test_calibrate_updates_both_validation_records(fake_features, tmp_path):
+    f, _, runs, _ = _flow(fake_features, tmp_path)
+    run = runs[1]
+    predict_run(run, f, "val")  # now in run.json twice: fit_run's "val" and evaluations["val"]
+    calibrate_run(run, f)
+    record = json.loads((run / "run.json").read_text())
+    expected = pl.read_parquet(run / "metrics_val.parquet")["coverage"].to_list()
+    assert [m["coverage"] for m in record["val"]["metrics"]] == expected
+    assert [m["coverage"] for m in record["evaluations"]["val"]["metrics"]] == expected
+
+
+def test_refit_of_raw_checks_the_comparisons_stations(fake_features, tmp_path):
+    f, _, runs, sel_path = _flow(fake_features, tmp_path, stations=[1000, 1001], models=("rolling_bias",))
+    sel = json.loads(sel_path.read_text())
+    sel["winner"] = "raw"  # raw MEPS won without being a candidate run
+    raw_sel = tmp_path / "raw_sel" / "model_selection.json"
+    raw_sel.parent.mkdir()
+    raw_sel.write_text(json.dumps(sel))
+    with pytest.raises(ValueError, match="stations"):
+        refit_winner(raw_sel, f, tmp_path / "refit", {"stations": [1000]})
+    refit = refit_winner(raw_sel, f, tmp_path / "refit", {"stations": [1001, 1000]})
+    assert json.loads((refit / "run.json").read_text())["model"] == "raw"
 
 
 def test_report_survives_missing_values(fake_features, tmp_path):
@@ -266,6 +297,30 @@ def test_station_week_without_any_observation(tmp_path):
     assert (tmp_path / "w.png").stat().st_size > 0
 
 
+def test_station_week_labels_a_line_where_it_ends(tmp_path, monkeypatch):
+    import matplotlib
+
+    matplotlib.use("Agg")
+    from matplotlib.axes import Axes
+
+    from forecast_correction.models.report import station_week
+
+    week = datetime(2025, 1, 6, tzinfo=UTC)
+    times = pl.datetime_range(week, week + timedelta(hours=7 * 24 - 1), "1h", eager=True, time_zone="UTC")
+    last_obs = week + timedelta(days=6) - timedelta(hours=1)  # the gauge stops a day early
+    pred = pl.DataFrame({
+        "model": "m", "station_id": 1, "issue_time": times - timedelta(hours=1), "variable": "t2m", "horizon_h": 1,
+        "target_time": times, "forecast": 1.0, "pred_err": 0.5, "corrected": 1.5, "err": 0.2,
+    }).with_columns(observed=pl.when(pl.col("target_time") <= last_obs).then(1.2)).select(
+        pl.col(c).cast(d) for c, d in PREDICTION_SCHEMA.items()
+    )
+    placed = {}
+    orig = Axes.annotate
+    monkeypatch.setattr(Axes, "annotate", lambda self, text, xy, *a, **k: placed.setdefault(text, xy) and orig(self, text, xy, *a, **k))
+    station_week(pred, tmp_path / "w.png", 1, week)
+    assert placed["observed"][0] == last_obs and placed["raw MEPS"][0] == times[-1]
+
+
 def test_xgboost_resolves_the_device_once_and_predicts_on_cpu(fake_features, monkeypatch):
     import torch
 
@@ -282,7 +337,7 @@ def test_xgboost_resolves_the_device_once_and_predicts_on_cpu(fake_features, mon
     assert all(r.get_params()["device"] == "cpu" for r in model.boosters.values() if r is not None)
 
 
-def test_sequence_refit_replays_the_learning_rates(fake_features, tmp_path):
+def test_sequence_refit_replays_the_learning_rates(fake_features, tmp_path, caplog):
     from forecast_correction.models.sequence import LSTMModel
 
     small = {"max_epochs": 3, "d_model": 8, "layers": 1, "head_hidden": 8, "batch_size": 64, "device": "cpu"}
@@ -302,6 +357,6 @@ def test_sequence_refit_replays_the_learning_rates(fake_features, tmp_path):
     assert [row["lr"] for row in info["history"]] == [1e-3, 1e-4, 1e-4]  # the last rate is kept
     refit.save(tmp_path / "m")
     assert load_model(tmp_path / "m").config.lr_schedule == [1e-3, 1e-4]
-    # with validation, the schedule is the plateau scheduler's again
+    # with validation, the schedule is the plateau scheduler's again (and the log says so)
     info = LSTMModel(**small | {"lr_schedule": [1e-4]}).fit(select(f, splits, "train"), select(f, splits, "val"))
-    assert info["history"][0]["lr"] == 1e-3
+    assert info["history"][0]["lr"] == 1e-3 and "lr_schedule is ignored" in caplog.text

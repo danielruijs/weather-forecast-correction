@@ -21,8 +21,13 @@ def test_git_commit_marks_uncommitted_code_changes(tmp_path, monkeypatch):
     clean = git_commit(tmp_path)
     assert clean and not clean.endswith("-dirty")
     (tmp_path / "data" / "result.md").write_text("new\n")  # a changed result is not a code change
-    (tmp_path / "src" / "new.py").write_text("")  # nor is an untracked file
+    (tmp_path / ".gitignore").write_text("__pycache__/\n")
+    (tmp_path / "src" / "__pycache__").mkdir()
+    (tmp_path / "src" / "__pycache__" / "x.pyc").write_text("")  # nor is an ignored file
     assert git_commit(tmp_path) == clean
+    (tmp_path / "src" / "new.py").write_text("")  # a new source file is uploaded to Modal too
+    assert git_commit(tmp_path) == clean + "-dirty"
+    (tmp_path / "src" / "new.py").unlink()
     (tmp_path / "src" / "x.py").write_text("a = 2\n")
     assert git_commit(tmp_path) == clean + "-dirty"
 
