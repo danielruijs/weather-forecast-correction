@@ -17,7 +17,6 @@ from __future__ import annotations
 import json
 import logging
 import os
-import subprocess
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -26,7 +25,7 @@ from typing import Any
 import numpy as np
 import polars as pl
 
-from forecast_correction.config import DATA_DIR, PROJECT_ROOT
+from forecast_correction.config import DATA_DIR, git_commit
 from forecast_correction.features.builder import LABELS, Features
 from forecast_correction.models.base import (
     load_model,
@@ -51,15 +50,19 @@ MODELS_DIR = DATA_DIR / "models"
 COMPARISONS_DIR = MODELS_DIR / "comparison"
 
 
-def git_commit() -> str | None:
-    if os.environ.get("FC_GIT_COMMIT"):  # set at deploy time; a Modal container has no git repository
-        return os.environ["FC_GIT_COMMIT"]
-    try:
-        return subprocess.run(
-            ["git", "rev-parse", "--short", "HEAD"], cwd=PROJECT_ROOT, capture_output=True, text=True, check=True
-        ).stdout.strip()
-    except (OSError, subprocess.CalledProcessError):
-        return None
+def same_stations(a: list[int] | None, b: list[int] | None) -> bool:
+    """Whether two ``--stations`` selections load the same stations: order does not matter, and None
+    (all stations) only equals None."""
+    return (None if a is None else sorted(a)) == (None if b is None else sorted(b))
+
+
+def check_stations(record: dict[str, Any], data_args: dict[str, Any] | None) -> None:
+    """Refuse to use a run on other stations than it was fit on (when ``data_args`` says which)."""
+    if data_args is None:
+        return
+    fit_on = record["data"]["args"].get("stations")
+    if not same_stations(fit_on, data_args.get("stations")):
+        raise ValueError(f"the run was fit on stations {fit_on or 'all'}, not {data_args.get('stations') or 'all'}")
 
 
 HISTORY_DAYS = 31  # rolling bias: 30-day window + the +24 h horizon
@@ -159,9 +162,13 @@ def fit_run(
     return run_dir
 
 
-def predict_run(run_dir: Path, features: Features, split: str, splits: Splits | None = None) -> pl.DataFrame:
-    """Predict ``split`` with a saved run (its own splits unless given) and store the rows/metrics."""
+def predict_run(
+    run_dir: Path, features: Features, split: str, splits: Splits | None = None, data_args: dict[str, Any] | None = None
+) -> pl.DataFrame:
+    """Predict ``split`` with a saved run (its own splits unless given) and store the rows/metrics.
+    With ``data_args``, refuses stations other than the run was fit on."""
     record = json.loads((run_dir / "run.json").read_text())
+    check_stations(record, data_args)
     splits = splits or Splits.from_json(record["splits"])
     f = select(features, splits, split, mask_labels=False)  # evaluation may use every known outcome
     if not f.table.height:
@@ -191,12 +198,14 @@ def compare_runs(run_dirs: list[Path], out_root: Path = COMPARISONS_DIR, compari
         raise ValueError(f"one run per model, got {sorted(names)}")
     if len({json.dumps(r["splits"], sort_keys=True) for r in records.values()}) != 1:
         raise ValueError("the runs use different splits; fit every candidate on the same ones")
-    if len({json.dumps(r["data"]["args"].get("stations")) for r in records.values()}) != 1:
+    first = next(iter(records.values()))["data"]["args"].get("stations")
+    if not all(same_stations(first, r["data"]["args"].get("stations")) for r in records.values()):
         raise ValueError("the runs use different stations; fit every candidate on the same ones")
     missing = [str(d) for d in run_dirs if not (d / "predictions_val.parquet").exists()]
     if missing:
         raise ValueError(f"no validation predictions in {missing}")
-    ranking = rank_models(pl.concat([pl.read_parquet(d / "predictions_val.parquet") for d in run_dirs]))
+    # models=: a candidate whose predictions file has no rows must fail, not drop out of the ranking
+    ranking = rank_models(pl.concat([pl.read_parquet(d / "predictions_val.parquet") for d in run_dirs]), models=names)
     out = out_root / (comparison_id or datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ"))
     out.mkdir(parents=True, exist_ok=False)
     selection = {
@@ -230,24 +239,48 @@ def refit_winner(selection: Path, features: Features, out_root: Path = MODELS_DI
         params = rec["config"] | model_class(winner).refit_config(rec["fit_info"])
         # plan splits have no start: the winner's first training hour is where train begins
         start = start or datetime.fromisoformat(rec["data"]["train"]["first_issue_time"])
-        if data_args.get("stations") != rec["data"]["args"].get("stations"):
+        if not same_stations(data_args.get("stations"), rec["data"]["args"].get("stations")):
             raise ValueError(f"the winner was fit on stations {rec['data']['args'].get('stations')}, not {data_args.get('stations')}")
     t = features.table["issue_time"]
     if t.max() < splits.val_end - H or (start is not None and t.min() > start):
         raise ValueError(f"loaded data ({t.min()} … {t.max()}) do not cover train + validation; load all their months")
-    refit_splits = replace(splits, train_end=splits.val_end)  # empty validation split
+    # train + validation from the winner's own first training hour (not whatever earlier months were
+    # loaded); empty validation split
+    refit_splits = replace(splits, start=start, train_end=splits.val_end)
     return fit_run(winner, features, refit_splits, params, out_root, data_args=data_args)
 
 
-def calibrate_run(run_dir: Path, features: Features, coverage: float = COVERAGE) -> Path:
+def _apply_intervals(run_dir: Path, q: pl.DataFrame) -> None:
+    """Put the intervals ``q`` on every stored prediction of the run (replacing older bounds) and
+    recompute its metrics, so no file or ``run.json`` entry keeps intervals from an earlier ``q``."""
+    record = _record(run_dir)
+    for path in sorted(run_dir.glob("predictions_*.parquet")):
+        split = path.stem.removeprefix("predictions_")
+        rows = add_intervals(pl.read_parquet(path).drop("lower", "upper", strict=False), q)
+        rows.write_parquet(path)
+        met = metrics(rows)
+        met.write_parquet(run_dir / f"metrics_{split}.parquet")
+        if split in record.get("evaluations", {}):
+            record["evaluations"][split]["metrics"] = met.to_dicts()
+        elif split == "val" and "val" in record:
+            record["val"]["metrics"] = met.to_dicts()
+    (run_dir / "run.json").write_text(json.dumps(record, indent=2, default=str))
+
+
+def calibrate_run(run_dir: Path, features: Features, coverage: float = COVERAGE, data_args: dict[str, Any] | None = None) -> Path:
     """Predict the calibration split, fit the conformal half-widths (``interval_widths.parquet``, added to
-    every later prediction of this run) and write ``published_model.json``: where the weights are, how
-    to load and call the model, its training cutoff and intervals. It goes next to the run's
-    ``model_selection.json`` (into the run directory only for runs not refit from a selection).
-    Returns its path."""
+    every later prediction of this run, and put on every earlier one, the calibration rows included)
+    and write ``published_model.json``: where the weights are, how to load and call the model, its
+    training cutoff, stations and intervals. It goes next to the run's ``model_selection.json`` (into
+    the run directory only for runs not refit from a selection). Returns its path. With ``data_args``,
+    refuses stations other than the run was fit on. Safe to run again: the old intervals are removed
+    before the calibration split is predicted."""
+    check_stations(_record(run_dir), data_args)
+    (run_dir / "interval_widths.parquet").unlink(missing_ok=True)  # predictions_cal must not use an old q
     predict_run(run_dir, features, "cal")
     q = fit_intervals(pl.read_parquet(run_dir / "predictions_cal.parquet"), coverage)
     q.write_parquet(run_dir / "interval_widths.parquet")
+    _apply_intervals(run_dir, q)
     record = _record(run_dir)
     model = load_model(run_dir / "model")
     selection = record["data"]["args"].get("selection")
@@ -259,6 +292,7 @@ def calibrate_run(run_dir: Path, features: Features, coverage: float = COVERAGE)
         "git_commit": record["git_commit"],
         "training_cutoff": record["data"]["train"]["last_issue_time"],  # last issue hour actually trained on
         "labels": record["labels"],
+        "stations": record["data"]["args"].get("stations"),  # None: every station in the feature files
         "feature_order": getattr(model, "columns", None) or getattr(model, "head_cols", None),
         "coverage": coverage,
         "intervals": q.to_dicts(),

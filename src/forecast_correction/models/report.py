@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import itertools
 import json
+import logging
 import math
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -24,6 +25,8 @@ import polars as pl
 from forecast_correction.config import SMHI_DIR
 from forecast_correction.features.builder import HORIZONS
 from forecast_correction.models.predictions import WET_MM
+
+log = logging.getLogger(__name__)
 
 # dataviz reference palette: categorical slots in fixed order (validated, light mode), text inks, diverging poles
 SLOTS = ("#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17")
@@ -62,6 +65,16 @@ def test_table(selection: Path, final_run: Path, models_root: Path) -> pl.DataFr
     return pl.concat(parts, how="diagonal_relaxed")
 
 
+def _fmt(x: float | None, digits: int) -> str:
+    """A table cell; "–" when there is no value (no wet hours, no scored rows, raw RMSE 0)."""
+    return f"{x:.{digits}f}" if x is not None and math.isfinite(x) else "–"
+
+
+def _rmse_skill(r: dict) -> float | None:
+    rmse, raw = r.get("rmse"), r.get("rmse_raw")
+    return 1 - rmse / raw if rmse is not None and raw else None
+
+
 def _markdown(t: pl.DataFrame) -> str:
     cols = [f"{NAMES[v]} +{h} h" for v in UNITS for h in HORIZONS] + [f"Precipitation, wet hours +{h} h" for h in HORIZONS]
     lines = [
@@ -70,13 +83,16 @@ def _markdown(t: pl.DataFrame) -> str:
     ]
     for (label,), g in t.group_by("label", maintain_order=True):
         m = {(r["variable"], r["horizon_h"]): r for r in g.iter_rows(named=True)}
-        score = sum(1 - r["rmse"] / r["rmse_raw"] for r in m.values()) / len(m)
-        cells = [f"{m[v, h]['mae']:.3f}" if v == "t2m" else f"{m[v, h]['mae']:.4f}" for v in UNITS for h in HORIZONS]
-        cells += [f"{m['precip', h]['mae_wet']:.3f}" for h in HORIZONS]
-        lines.append(f"| {label} | {g['training_cutoff'][0][:10]} | " + " | ".join(cells) + f" | {score:.4f} |")
+        skills = [_rmse_skill(m[o]) if o in m else None for o in ((v, h) for v in UNITS for h in HORIZONS)]
+        # the selection rule's score needs every output; a missing or undefined one leaves it blank
+        score = sum(skills) / len(skills) if all(s is not None for s in skills) else None
+        cells = [_fmt(m.get((v, h), {}).get("mae"), 3 if v == "t2m" else 4) for v in UNITS for h in HORIZONS]
+        cells += [_fmt(m.get(("precip", h), {}).get("mae_wet"), 3) for h in HORIZONS]
+        lines.append(f"| {label} | {g['training_cutoff'][0][:10]} | " + " | ".join(cells) + f" | {_fmt(score, 4)} |")
     return ("MAE on the test year (°C for temperature, mm/h for precipitation). Wet hours: observed or raw MEPS "
             f"precipitation above {WET_MM} mm/h (the same hours for every model; most hours are dry, where MEPS's 0 is "
-            "hard to beat). RMSE score = mean over the 8 outputs of 1 − RMSE / raw MEPS RMSE.\n\n" + "\n".join(lines) + "\n")
+            "hard to beat). RMSE score = mean over the 8 outputs of 1 − RMSE / raw MEPS RMSE. – = no value (e.g. no "
+            "wet hours).\n\n" + "\n".join(lines) + "\n")
 
 
 def _style(ax) -> None:
@@ -153,8 +169,9 @@ def station_week(pred: pl.DataFrame, path: Path, station: int, week: datetime, v
     series = [("observed", "observed", INK), ("forecast", "raw MEPS", SLOTS[1]), ("corrected", model, SLOTS[0])]
     for col, label, color in series:
         ax.plot(t, g[col], color=color, linewidth=2 if col != "observed" else 1.5, label=label)
-    # direct labels at the line ends, spread so they never overlap
-    ends = [(label, g.filter(pl.col(col).is_not_null())[col][-1]) for col, label, _ in series]
+    # direct labels at the line ends, spread so they never overlap; a line with no value that week
+    # (station outage, or no prediction for this station) has no label
+    ends = [(label, v[-1]) for col, label, _ in series if len(v := g[col].drop_nulls().drop_nans())]
     lo, hi = ax.get_ylim()
     for (label, _), y in zip(ends, _spread([y for _, y in ends], (hi - lo) * 0.06), strict=True):
         ax.annotate(label, (t[-1], y), xytext=(6, 0), textcoords="offset points", va="center", fontsize=8, color=INK)
@@ -192,6 +209,12 @@ def station_map(pred: pl.DataFrame, stations: pl.DataFrame, path: Path, model: s
     fig, axes = plt.subplots(1, len(PANELS), figsize=(12, 7), dpi=150)
     for ax, (var, wet_only, title) in zip(axes, PANELS, strict=True):
         g = imp.filter(pl.col("variable") == var).rename({"wet" if wet_only else "all": "improvement"})
+        g = g.filter(pl.col("improvement").is_not_null() & pl.col("improvement").is_finite())
+        if g.is_empty():  # e.g. no wet hours, or no predictions of this variable
+            ax.set_title(f"{title},\nall horizons", color=INK, loc="left", fontsize=11)
+            ax.text(0.5, 0.5, "no data", ha="center", va="center", color=INK_2, transform=ax.transAxes)
+            ax.set_axis_off()
+            continue
         lim = max(1.0, float(g["improvement"].abs().max() or 1.0))
         sc = ax.scatter(g["lon"], g["lat"], c=g["improvement"], cmap=cmap, norm=TwoSlopeNorm(0, -lim, lim),
                         s=40, edgecolors="white", linewidths=0.8)
@@ -247,11 +270,14 @@ def report(
         (pl.col("station_id") == station) & (pl.col("variable") == "precip") & (pl.col("horizon_h") == 1)
         & (pl.col("target_time") >= week)  # full weeks only
     )
-    wettest = (
-        rain.group_by(pl.col("target_time").dt.truncate("1w").alias("week"))  # weeks start on Monday
-        .agg(complete=pl.col("observed").is_not_null().sum() == 7 * 24, wet=(pl.col("observed") > WET_MM).sum())
-        .sort("complete", "wet", "week", descending=[True, True, False])["week"][0]  # no gaps in the observed line
-    )
-    station_week(pred, out / "station_week_precip.png", station, wettest, "precip", name=names.get(station), model=final)
+    if rain.is_empty():
+        log.warning("no +1 h precipitation rows for station %s from %s: no precipitation station-week figure", station, f"{week:%Y-%m-%d}")
+    else:
+        wettest = (
+            rain.group_by(pl.col("target_time").dt.truncate("1w").alias("week"))  # weeks start on Monday
+            .agg(complete=pl.col("observed").is_not_null().sum() == 7 * 24, wet=(pl.col("observed") > WET_MM).sum())
+            .sort("complete", "wet", "week", descending=[True, True, False])["week"][0]  # no gaps in the observed line
+        )
+        station_week(pred, out / "station_week_precip.png", station, wettest, "precip", name=names.get(station), model=final)
     station_map(pred, stations, out / "station_map.png", model=final, period=period)
     return out

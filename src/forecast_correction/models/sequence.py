@@ -62,6 +62,9 @@ class SequenceConfig(Config):
     patience: int = 5
     device: str = "auto"
     num_threads: int = 0  # torch CPU threads; 0 = torch default
+    # refit without validation: the learning rate of each epoch as early stopping's run used it (the
+    # plateau schedule then has nothing to react to); the last value is kept for later epochs
+    lr_schedule: list[float] | None = None
 
 
 @dataclass
@@ -174,8 +177,12 @@ class SequenceModel(Model):
 
     @classmethod
     def refit_config(cls, fit_info: dict[str, Any]) -> dict[str, Any]:
-        # train as many epochs as early stopping chose; the learning-rate schedule has no validation to react to
-        return {"max_epochs": fit_info["best_epoch"] + 1}
+        """As many epochs as early stopping chose, replaying the learning rates of those epochs: the
+        plateau schedule has no validation to react to in the refit. Runs recorded before ``lr`` was
+        in the history refit at the constant initial rate."""
+        best = fit_info["best_epoch"]
+        lrs = [row["lr"] for row in fit_info.get("history", [])[: best + 1] if "lr" in row]
+        return {"max_epochs": best + 1, "lr_schedule": lrs if len(lrs) == best + 1 else None}
 
     def fit(self, train: Features, val: Features | None = None) -> dict[str, Any]:
         import torch
@@ -206,7 +213,12 @@ class SequenceModel(Model):
         best = (math.inf, -1, None)
         self.history = []
         t_start = time.perf_counter()
+        replay = cfg.lr_schedule if cfg.lr_schedule and not has_val else None
         for epoch in range(cfg.max_epochs):
+            if replay:
+                for group in opt.param_groups:
+                    group["lr"] = replay[min(epoch, len(replay) - 1)]
+            lr = opt.param_groups[0]["lr"]  # the rate this epoch trains with
             self.net.train()
             order = rng.permutation(len(Y))
             total, count = 0.0, 0
@@ -221,7 +233,7 @@ class SequenceModel(Model):
                 opt.step()
                 total += loss.item() * n
                 count += n
-            row = {"epoch": epoch, "train_loss": total / max(count, 1)}
+            row = {"epoch": epoch, "lr": lr, "train_loss": total / max(count, 1)}
             if has_val:
                 row["val_loss"] = self._evaluate(V_seq, V_head, VY, device)
                 sched.step(row["val_loss"])

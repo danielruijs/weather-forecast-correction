@@ -159,12 +159,12 @@ def main() -> None:
     if args.cmd == "refit":
         print(refit_winner(args.selection, f, args.out, data_args))
     elif args.cmd == "calibrate":
-        print(calibrate_run(args.run_dir, f))
+        print(calibrate_run(args.run_dir, f, data_args=data_args))
     elif args.cmd == "fit":
         run_dir = fit_run(args.model, f, splits, dict(args.param), args.out, args.run_id, data_args)
         print(run_dir)
     elif args.cmd == "predict":
-        predict_run(args.run_dir, f, args.split, splits if args.splits != "auto" else None)
+        predict_run(args.run_dir, f, args.split, splits if args.splits != "auto" else None, data_args)
         print(args.run_dir / f"predictions_{args.split}.parquet")
     else:
         from forecast_correction.models.tabpfn_station import TabPFNStation

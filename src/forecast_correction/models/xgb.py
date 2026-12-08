@@ -51,17 +51,22 @@ class XGBoostModel(Model):
         super().__init__(config, **overrides)
         self.columns: list[str] = []
         self.boosters: dict[str, Any] = {}
+        self._resolved_device: str | None = None
 
     @classmethod
     def refit_config(cls, fit_info: dict[str, Any]) -> dict[str, Any]:
         return {"fixed": fit_info["chosen"]}
 
     def _device(self) -> str:
-        if self.config.device != "auto":
-            return self.config.device
-        import torch
+        """Training device, resolved once per model (``auto`` asks torch whether CUDA is available)."""
+        if self._resolved_device is None:
+            if self.config.device != "auto":
+                self._resolved_device = self.config.device
+            else:
+                import torch
 
-        return "cuda" if torch.cuda.is_available() else "cpu"  # XGBoost has no MPS backend
+                self._resolved_device = "cuda" if torch.cuda.is_available() else "cpu"  # XGBoost has no MPS backend
+        return self._resolved_device
 
     def _regressor(self, params: dict[str, Any], early_stopping: bool, n_estimators: int | None = None):
         from xgboost import XGBRegressor
@@ -117,6 +122,11 @@ class XGBoostModel(Model):
             rmse, params, reg = best
             self.boosters[label] = reg
             chosen[label] = {"params": params, "best_iteration": int(reg.best_iteration), "val_rmse": rmse}
+        for reg in self.boosters.values():
+            if reg is not None:
+                # predict takes CPU numpy arrays, as a reloaded model does; a CUDA booster would fall back
+                # with a device-mismatch warning on every call
+                reg.set_params(device="cpu")
         return {"n_features": len(self.columns), "device": self._device(), "chosen": chosen}
 
     def predict(self, f: Features) -> np.ndarray:

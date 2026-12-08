@@ -1,6 +1,7 @@
-"""Data paths."""
+"""Data paths and the code version."""
 
 import os
+import subprocess
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -11,3 +12,23 @@ DATA_DIR = Path(os.environ.get("FC_DATA_DIR", PROJECT_ROOT / "data"))
 RAW_DIR = Path(os.environ.get("FC_RAW_DIR", DATA_DIR / "raw"))
 SMHI_DIR = RAW_DIR / "smhi"
 MEPS_DIR = RAW_DIR / "meps"
+
+# files whose uncommitted changes change what a run does (data/ outputs are tracked too, but are results)
+CODE_PATHS = ("src", "pyproject.toml", "uv.lock")
+
+
+def git_commit(root: Path = PROJECT_ROOT) -> str | None:
+    """The code version for run records: the short commit, ``FC_GIT_COMMIT`` when set (a Modal container
+    has no git repository), plus ``-dirty`` when code under ``CODE_PATHS`` has uncommitted changes, since
+    those changes are what runs (Modal uploads the working tree). None outside a git checkout."""
+    if os.environ.get("FC_GIT_COMMIT"):
+        return os.environ["FC_GIT_COMMIT"]
+    try:
+        head = subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=root, capture_output=True, text=True, check=True)
+        status = subprocess.run(
+            ["git", "status", "--porcelain", "--untracked-files=no", "--", *CODE_PATHS],
+            cwd=root, capture_output=True, text=True, check=True,
+        )
+    except (OSError, subprocess.CalledProcessError):
+        return None
+    return head.stdout.strip() + ("-dirty" if status.stdout.strip() else "")

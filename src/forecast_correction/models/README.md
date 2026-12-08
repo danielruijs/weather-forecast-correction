@@ -128,13 +128,20 @@ run on `train_gpu`, and so do the refit, calibrate and predict of such a winner;
 would fall back to CPU (for XGBoost's full search, likely past Modal's 24 h limit).
 
 `model_selection.json` holds the splits, candidate runs, full validation ranking and the winner; it is
-written before any test prediction exists. The refit reuses the winner's config plus what it chose
-on validation (`refit_config`: XGBoost's params and tree count per output, the sequence models'
-best epoch; TabPFN and the baselines just use the longer history). After `calibrate`, every
-prediction of that run gets `lower`/`upper` and its metrics `coverage`/`width`. `published_model.json`
+written before any test prediction exists; every candidate must have validation rows. The refit
+reuses the winner's config plus what it chose on validation (`refit_config`: XGBoost's params and
+tree count per output; the sequence models' best epoch and the learning rate of each of those
+epochs, replayed because the plateau schedule has no validation to react to; TabPFN and the
+baselines just use the longer history). It trains from the winner's own first training hour to the
+end of validation, however early the loaded months start. After `calibrate`, every prediction of
+that run gets `lower`/`upper` and its metrics `coverage`/`width`, including predictions made before
+it; running `calibrate` again replaces the intervals everywhere. `calibrate` and `predict` refuse
+`--stations` other than the run was fit on (order does not matter). `published_model.json`
 lives only next to `model_selection.json` and is the record of what gets published: the volume and
 path of the weights (`load_model(weights)`), model, version (run id), git commit, training cutoff,
-the 8 outputs and the input columns in order, and the interval half-widths.
+stations, the 8 outputs and the input columns in order, and the interval half-widths. The git
+commit ends in `-dirty` when the code (`src/`, `pyproject.toml`, `uv.lock`) had uncommitted changes,
+since Modal uploads the working tree.
 
 ## Models
 
