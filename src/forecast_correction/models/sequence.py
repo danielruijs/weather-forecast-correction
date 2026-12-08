@@ -21,6 +21,7 @@ and the column order, so it can be reloaded and predict on its own.
 
 from __future__ import annotations
 
+import logging
 import math
 import time
 from dataclasses import asdict, dataclass
@@ -38,6 +39,8 @@ from forecast_correction.features.builder import (
 )
 from forecast_correction.models.base import Config, Model, pick_device
 from forecast_correction.models.tabular import matrix
+
+log = logging.getLogger(__name__)
 
 # channels that can be missing get a "present" flag; meps_lead and the hour encodings carry no gaps of their own
 MASKED_CHANNELS = tuple(i for i, c in enumerate(SEQ_CHANNELS) if c.startswith(("obs_", "meps_")) and c != "meps_lead")
@@ -62,6 +65,9 @@ class SequenceConfig(Config):
     patience: int = 5
     device: str = "auto"
     num_threads: int = 0  # torch CPU threads; 0 = torch default
+    # refit without validation: the learning rate of each epoch as early stopping's run used it (the
+    # plateau schedule then has nothing to react to); the last value is kept for later epochs
+    lr_schedule: list[float] | None = None
 
 
 @dataclass
@@ -172,6 +178,15 @@ class SequenceModel(Model):
         y = f.table.select(pl.col(LABELS).cast(pl.Float32)).to_numpy()
         return ((y - np.asarray(self.norm.y_mean, np.float32)) / np.asarray(self.norm.y_std, np.float32)).astype(np.float32)
 
+    @classmethod
+    def refit_config(cls, fit_info: dict[str, Any]) -> dict[str, Any]:
+        """As many epochs as early stopping chose, replaying the learning rates of those epochs: the
+        plateau schedule has no validation to react to in the refit. Runs recorded before ``lr`` was
+        in the history refit at the constant initial rate."""
+        best = fit_info["best_epoch"]
+        lrs = [row["lr"] for row in fit_info.get("history", [])[: best + 1] if "lr" in row]
+        return {"max_epochs": best + 1, "lr_schedule": lrs if len(lrs) == best + 1 else None}
+
     def fit(self, train: Features, val: Features | None = None) -> dict[str, Any]:
         import torch
 
@@ -201,7 +216,14 @@ class SequenceModel(Model):
         best = (math.inf, -1, None)
         self.history = []
         t_start = time.perf_counter()
+        replay = cfg.lr_schedule if cfg.lr_schedule and not has_val else None
+        if cfg.lr_schedule and has_val:
+            log.warning("lr_schedule is ignored: with a validation split the plateau schedule sets the learning rate")
         for epoch in range(cfg.max_epochs):
+            if replay:
+                for group in opt.param_groups:
+                    group["lr"] = replay[min(epoch, len(replay) - 1)]
+            lr = opt.param_groups[0]["lr"]  # the rate this epoch trains with
             self.net.train()
             order = rng.permutation(len(Y))
             total, count = 0.0, 0
@@ -216,7 +238,7 @@ class SequenceModel(Model):
                 opt.step()
                 total += loss.item() * n
                 count += n
-            row = {"epoch": epoch, "train_loss": total / max(count, 1)}
+            row = {"epoch": epoch, "lr": lr, "train_loss": total / max(count, 1)}
             if has_val:
                 row["val_loss"] = self._evaluate(V_seq, V_head, VY, device)
                 sched.step(row["val_loss"])

@@ -222,5 +222,8 @@ __marimo__/
 # Streamlit
 .streamlit/secrets.toml
 
-# Project data (raw downloads, features, models)
-/data/
+# Project data (raw downloads, features, models); comparison results (selection, test table, figures) are tracked
+/data/*
+!/data/models/
+/data/models/*
+!/data/models/comparison/
