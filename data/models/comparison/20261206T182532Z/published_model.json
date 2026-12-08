@@ -15,6 +15,7 @@
     "err_precip_12h",
     "err_precip_24h"
   ],
+  "stations": null,
   "feature_order": [
     "run_age_h",
     "cur_err_t2m",

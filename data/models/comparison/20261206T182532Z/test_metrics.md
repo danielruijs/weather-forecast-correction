@@ -1,4 +1,4 @@
-MAE on the test year (°C for temperature, mm/h for precipitation). Wet hours: observed or raw MEPS precipitation above 0.1 mm/h (the same hours for every model; most hours are dry, where MEPS's 0 is hard to beat). RMSE score = mean over the 8 outputs of 1 − RMSE / raw MEPS RMSE.
+MAE on the test year (°C for temperature, mm/h for precipitation). Wet hours: observed or raw MEPS precipitation above 0.1 mm/h (the same hours for every model; most hours are dry, where MEPS's 0 is hard to beat). RMSE score = mean over the 8 outputs of 1 − RMSE / raw MEPS RMSE. – = no value (e.g. no wet hours).
 
 | model | trained up to | Temperature +1 h | Temperature +6 h | Temperature +12 h | Temperature +24 h | Precipitation +1 h | Precipitation +6 h | Precipitation +12 h | Precipitation +24 h | Precipitation, wet hours +1 h | Precipitation, wet hours +6 h | Precipitation, wet hours +12 h | Precipitation, wet hours +24 h | RMSE score |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
