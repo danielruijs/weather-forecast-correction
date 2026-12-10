@@ -100,14 +100,14 @@ PAGE = """<!doctype html>
   .seg.light span { color: var(--muted); }
   .seg.light input:checked + span { background: var(--navy); color: #fff; }
   #map { min-height: 0; background: #d4e4ec; }
-  .leaflet-tile-pane { filter: contrast(1.12); }
   .legend { display: flex; align-items: center; gap: 14px; padding: 12px 24px; font-size: 13px; color: #dce8f1; flex-wrap: wrap; }
   .scale { display: flex; border-radius: 4px; overflow: hidden; }
   .scale i { width: 30px; height: 10px; }
   .scale-labels { display: flex; gap: 0; font-size: 12px; }
   .tag { background: none; border: 0; }
   .tag b { position: absolute; transform: translate(-50%, -50%); display: block; min-width: 40px; padding: 3px 7px; border-radius: 8px;
-    font: 700 19px/1.1 var(--cond); text-align: center; box-shadow: 0 1px 3px rgba(14,58,92,.35); cursor: pointer; transition: background .25s, color .25s; white-space: nowrap; }
+    font: 700 19px/1.1 var(--cond); text-align: center; box-shadow: 0 1px 3px rgba(14,58,92,.35); cursor: pointer; white-space: nowrap; }
+  .ready .tag b { transition: background .25s, color .25s; }  /* only on horizon changes, not the first paint */
   .tag.mini b { min-width: 0; width: 10px; height: 10px; padding: 0; border-radius: 50%; font-size: 0; box-shadow: 0 0 0 1.5px rgba(255,255,255,.8); }
   .tag.sel b { background: #fff !important; color: var(--navy) !important; font-size: 24px; border: 3px solid var(--mint); padding: 3px 9px; }
   .tag em { position: absolute; transform: translate(-50%, 15px); display: none; font: 700 12.5px/1 Barlow, sans-serif; font-style: normal; color: var(--navy);
@@ -120,7 +120,7 @@ PAGE = """<!doctype html>
   .tag.named:not(.mini) { z-index: 600 !important; }
   .tag.sel { z-index: 1000 !important; }
   .leaflet-container { font: inherit; }
-  @media (prefers-reduced-motion: reduce) { .tag b, .seg span { transition: none; } }
+  @media (prefers-reduced-motion: reduce) { .ready .tag b, .seg span { transition: none; } }
 
   .panel { overflow-y: auto; padding: 24px 28px 40px; scrollbar-color: #b6c3cc transparent; }
   .pick { display: flex; align-items: center; gap: 10px; font-size: 13px; font-weight: 600; color: var(--muted); }
@@ -220,7 +220,7 @@ const clock = t => hm.format(new Date(t));
 const when = (t, ref) => (ref && dayKey(t) === dayKey(ref) ? "" : day.format(new Date(t)) + ", ") + clock(t);
 const esc = s => String(s).replace(/[&<>"']/g, c => "&#" + c.charCodeAt(0) + ";");
 const minus = s => s.replace("-", "−");
-const num = (v, d) => v == null ? '<span class="pending">pending</span>' : minus((+v).toFixed(d));
+const num = (v, d) => v == null ? '<span class="pending">pending</span>' : minus((+(+v).toFixed(d) === 0 ? 0 : +v).toFixed(d));  // no "−0.0"
 const sgn = (v, d) => { const s = (+v).toFixed(d); return +s === 0 ? "±" + Math.abs(+s).toFixed(d) : (v > 0 ? "+" : "−") + Math.abs(v).toFixed(d); };
 const step = v => STEPS.find(s => v < s[0]);
 const deg = v => minus(String(Math.round(v) || 0)) + "°";
@@ -345,6 +345,7 @@ function paintMap() {  // number tags at the chosen horizon; tags that would ove
     m.getElement().classList.toggle("named", !!name);
   }
   declutter();
+  requestAnimationFrame(() => document.getElementById("map").classList.add("ready"));
 }
 function CUR_ISSUED() { return (CUR && CUR.issued_at) || new Date().toISOString(); }
 function declutter() {  // greedy: a tag (and its name) that would touch one already shown becomes a dot
@@ -393,7 +394,7 @@ async function show(id) {
     for (const s of placed) markers[s.station_id] = L.marker([s.lat, s.lon], { keyboard: false, riseOnHover: true,
       icon: L.divIcon({ className: "tag", iconSize: null, html: "<b></b><em></em>" }) })
       .bindTooltip(esc(s.name || s.station_id), { direction: "top", offset: [0, -14] }).on("click", () => show(s.station_id)).addTo(map);
-    map.fitBounds(placed.map(s => [s.lat, s.lon]), { padding: [24, 24] });
+    map.fitBounds(placed.map(s => [s.lat, s.lon]), { padding: [8, 8] });
     map.on("zoomend", declutter);
   } else document.getElementById("map").remove();
   await show(first);
