@@ -4,7 +4,7 @@ latents equal to a direct run, the WB2 → ARCO switch, and the monthly files (a
 import json
 from datetime import timedelta
 
-import fakes
+from . import fakes
 import numpy as np
 import pytest
 

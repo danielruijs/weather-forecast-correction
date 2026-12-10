@@ -1,7 +1,7 @@
 """The frozen WN2-Mini and its mesh latents (#17), on CPU with the real Mini_<2023 weights and DeepMind's
 sample input. Slow: the first forward pass compiles (minutes on a laptop)."""
 
-import fakes
+from . import fakes
 import haiku as hk
 import jax
 import numpy as np

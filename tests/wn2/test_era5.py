@@ -3,7 +3,7 @@
 import dataclasses
 from datetime import timedelta
 
-import fakes
+from . import fakes
 import numpy as np
 import pytest
 import xarray as xr

@@ -3,7 +3,7 @@
 import json
 from datetime import UTC, datetime, timedelta
 
-import fakes
+from . import fakes
 import numpy as np
 import pytest
 

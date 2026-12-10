@@ -2,7 +2,7 @@
 environment (Python 3.12, ``src/forecast_correction/wn2/requirements.txt``); in the project environment
 this directory is skipped. See ``src/forecast_correction/wn2/README.md``:
 
-    PYTHONPATH=src /tmp/wn-venv/bin/python -m pytest tests/wn2 --confcutdir=tests/wn2
+    PYTHONPATH=src .venv-wn2/bin/python -m pytest tests/wn2 --confcutdir=tests/wn2
 
 Downloads (once, to ``data/wn2/cache/`` or ``$WN2_CACHE``): DeepMind's 1° sample input (80 MB) and the
 Mini_<2023 weights (227 MB), both public.
@@ -41,7 +41,7 @@ def sample():
 
 @pytest.fixture(scope="session")
 def stores(sample, tmp_path_factory):
-    import fakes
+    from . import fakes
 
     root = tmp_path_factory.mktemp("stores")
     paths = {name: str(root / f"{name}.zarr") for name in ("arco", "arco_quarter", "wb2", "wb2_shifted", "wb2_descending", "hres")}
