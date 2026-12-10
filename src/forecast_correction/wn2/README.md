@@ -5,7 +5,7 @@ backbone gives a representation of the large-scale weather near each station; a 
 us combines it with our tabular features to predict MEPS's error ([project plan](../../../docs/project-plan.md#weathernext-2-head-extension)).
 
 This directory holds **step 1 of #17, the feasibility check** (the go / no-go point; result: go), and **step 2,
-the latents for every 6-hourly snapshot**. Step 3, training and evaluating the head, is still to do.
+the latents for every 6-hourly snapshot**, and **step 3, the head** (`models/wn2_head.py`), trained and evaluated.
 
 ```
 uv run modal run -m forecast_correction.modal_wn2::main    # feasibility run on one snapshot (2022-12-01 12Z), L4 GPU
@@ -227,6 +227,91 @@ Checked on the downloaded files:
 - one file came down corrupted once (bad CRC in `2024-07.npz`); the copy on the Volume is intact (two fresh downloads
   identical and valid). `np.load` raises on such a file, so it cannot pass silently.
 
-Next (#17 step 3): build training rows that pair each issue time `t` with the newest snapshot `s + L ≤ t`, train the
-head on station latents + tabular features under the §6 splits, and evaluate it on the test year, kept separate from
-the selected core model.
+## The head (step 3)
+
+`models/wn2_head.py`, model `wn2_transformer`: the selected Transformer (#10, `transformer/v1`'s config) with a third
+branch for the station's WN2 latent, joined before the final MLP. Everything else is the Transformer's: features,
+loss, early stopping on validation, refit. Issue time `t` gets the newest snapshot with `s + 9 h ≤ t` (the live HRES
+delay; it also keeps ERA5's analysis window before `t`). `use_latents=false` is exactly the Transformer: the control.
+`latent_pcs=k` feeds the k leading whitened principal components of the training latents instead of all 512.
+
+```
+uv run modal run --detach -m forecast_correction.modal_train::train_gpu --args \
+    "fit wn2_transformer --months 2016-11:2024-11 --run-id pca16_s0 --param seed=0 --param latent_pcs=16"
+uv run modal run --detach -m forecast_correction.modal_train::train_gpu --args \
+    "predict /data/models/wn2_transformer/pca16_s0 --split test --months 2025-10:2026-11"
+uv run modal run -m forecast_correction.modal_train::wn2_report     # → /wn2/head/report.{md,json} on the Volume
+```
+
+**Protocol.** Plan §6 splits: train → 2023-11-22, early stopping and every choice on the validation year; the test
+year (2025-11-23 → 2026-11-22) is reported, never used to choose. Each variant is paired with a control of the same
+code, data, splits and seed, so head − control is the latents' effect; two seeds give its noise. The first variant
+(all 512 latents) overfit; exactly one follow-up was fixed before its result: 16 principal components. Nothing is
+calibrated or published (`live.py` serves the newest `published_model.json`), and the core selection of #12 stays
+as it is.
+
+Runs (`/models/wn2_transformer/<id>`, commit `a62f7b8` / `f476334`, L40S, 16–30 min each):
+
+| run | latents | seed | epochs (best) | best val loss |
+|---|---|---|---|---|
+| `ctrl_s0` | none (= Transformer) | 0 | 14 (8) | 0.5928, identical to `transformer/v1` epoch by epoch |
+| `ctrl_s1` | none | 1 | 8 (2) | 0.5920 |
+| `head_s0` | all 512 | 0 | 7 (1) | 0.6015 |
+| `head_s1` | all 512 | 1 | 10 (4) | 0.6011 |
+| `pca16_s0` | 16 PCs | 0 | 18 (12) | 0.5903 |
+| `pca16_s1` | 16 PCs | 1 | 15 (9) | 0.5924 |
+
+All latent runs had a latent for 100 % of training and validation rows.
+
+### Results (`/wn2/head/report.md`)
+
+Score = the selection rule's mean RMSE skill over the 8 outputs, on hours every model predicts.
+
+| | validation: head − control (seed 0, seed 1) | seed spread | test year: head − control |
+|---|---|---|---|
+| all 512 latents | **−0.0058, −0.0050** | 0.0006 | −0.0025, −0.0042 |
+| 16 principal components | **+0.0017, +0.0005** | 0.0015 | +0.0019, +0.0016 |
+
+Validation ranking:
+
+| rank | model | score |
+|---|---|---|
+| 1 | wn2_pca16_s0 | 0.2485 |
+| 2 | wn2_pca16_s1 | 0.2471 |
+| 3 | transformer | 0.2468 |
+| 4 | wn2_ctrl_s0 | 0.2468 |
+| 5 | wn2_ctrl_s1 | 0.2466 |
+| 6 | lstm | 0.2458 |
+| 7 | wn2_head_s1 | 0.2416 |
+| 8 | wn2_head_s0 | 0.2410 |
+| 9 | xgboost | 0.2166 |
+| 10 | rolling_bias | 0.0088 |
+| 11 | raw | 0.0000 |
+
+Test year (reporting only):
+
+| rank | model | score |
+|---|---|---|
+| 1 | wn2_pca16_s0 | 0.2470 |
+| 2 | wn2_pca16_s1 | 0.2464 |
+| 3 | transformer | 0.2451 |
+| 4 | wn2_ctrl_s0 | 0.2451 |
+| 5 | wn2_ctrl_s1 | 0.2447 |
+| 6 | lstm | 0.2447 |
+| 7 | wn2_head_s0 | 0.2426 |
+| 8 | wn2_head_s1 | 0.2406 |
+| 9 | xgboost | 0.2245 |
+| 10 | rolling_bias | 0.0109 |
+| 11 | raw | 0.0000 |
+
+What this says:
+
+- **All 512 latents hurt** (−0.005, 10–20× the seed spread). Training loss falls well below the control's while
+  validation rises: a 512-number vector that is nearly unique per station and snapshot lets the head memorise the
+  training years' weather. Precipitation +1 h improves (MAE 0.069 vs 0.073–0.077 on validation), temperature does not.
+- **16 principal components help a little**: positive for both seeds on validation and on the test year; temperature
+  MAE at +6/+12 h about 0.5–1 % lower. On validation the gain (+0.0011) is of the size of the seed spread, so the
+  evidence is modest; the test year agrees in sign (+0.0017, spread 0.0006) but is not used to decide.
+- Under the selection rule the PCA head would rank first (0.2485 vs the Transformer's 0.2468); as #17 asks, it stays
+  an extension and the core model is unchanged. Going live would need HRES latents within the hourly pipeline
+  (open data has no SST; latents 9–15 h old at issue time) and the scores above re-measured on HRES latents.
