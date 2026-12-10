@@ -102,3 +102,17 @@ def train(args: str) -> None:
 @app.function(image=image, volumes=volumes, gpu="L40S", cpu=8, memory=GPU_MEMORY, timeout=DAY)
 def train_gpu(args: str) -> None:
     _run("fc-train", args)
+
+
+# WN2 head (#17): score the head and its controls against the core candidates (validation rule + test year)
+@app.function(image=image, volumes=volumes, cpu=8, memory=96 * 1024, timeout=2 * 60 * 60)
+def wn2_report() -> str:
+    from pathlib import Path
+
+    from forecast_correction.wn2.head_report import report
+
+    try:
+        r = report(Path(DATA) / "wn2" / "head")
+    finally:
+        training.commit()
+    return (Path(DATA) / "wn2" / "head" / "report.md").read_text() if r else ""
