@@ -7,7 +7,7 @@ Cache contract (Dict `forecast-correction-dashboard`), written by #13:
 
 - `"stations"`: `[{"station_id": "98230", "name": "..." or None, "lat": 59.3, "lon": 18.1}]`, the station
   selector and map (from `stations.parquet`; a station without `lat`/`lon` is left off the map).
-- `"station:<station_id>"`: the station response (see `EXAMPLE`). `station_id` is a string.
+- `"station:<station_id>"`: the station response: `station_id` (a string), `issued_at`, `model_version`, and:
   - `forecasts[]`: `target_at`, `horizon_h`, `temperature_c`, `precipitation_mm_h`; each variable has
     `raw`, `corrected` and `interval_90` (`[lo, hi]`; null or absent = not available yet).
   - `recent_history[]`: earlier issued forecasts, the same items plus `issued_at`, and each
@@ -27,21 +27,6 @@ from fastapi.responses import HTMLResponse
 
 DICT_NAME = "forecast-correction-dashboard"
 STALE_AFTER = timedelta(hours=2)  # issued hourly, so two hours without a new forecast means the predictor is behind
-
-# the example response agreed in #14 (numbers illustrative; production has all four horizons)
-EXAMPLE = {
-    "station_id": "98230",
-    "issued_at": "2026-11-24T14:00:00Z",
-    "model_version": "pilot-v1",
-    "forecasts": [{
-        "target_at": "2026-11-24T15:00:00Z",
-        "horizon_h": 1,
-        "temperature_c": {"raw": 3.2, "corrected": 2.8, "interval_90": [1.6, 4.0]},
-        "precipitation_mm_h": {"raw": 0.2, "corrected": 0.1, "interval_90": [0.0, 0.6]},
-    }],
-    "recent_history": [],
-}
-
 
 def is_stale(issued_at: str, now: datetime) -> bool:
     return now - datetime.fromisoformat(issued_at) > STALE_AFTER
