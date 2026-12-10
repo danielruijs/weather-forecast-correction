@@ -23,7 +23,10 @@ CORE = {"raw": "raw/v1", "rolling_bias": "rolling_bias/v1", "xgboost": "xgboost/
         "transformer": "transformer/v1"}
 WN2 = {"wn2_head_s0": "wn2_transformer/head_s0", "wn2_head_s1": "wn2_transformer/head_s1",
        "wn2_ctrl_s0": "wn2_transformer/ctrl_s0", "wn2_ctrl_s1": "wn2_transformer/ctrl_s1"}
+# the one follow-up, fixed after the first runs overfit: the latents' 16 leading principal components
+PCA = {"wn2_pca16_s0": "wn2_transformer/pca16_s0", "wn2_pca16_s1": "wn2_transformer/pca16_s1"}
 PAIRS = (("wn2_head_s0", "wn2_ctrl_s0"), ("wn2_head_s1", "wn2_ctrl_s1"))
+PCA_PAIRS = (("wn2_pca16_s0", "wn2_ctrl_s0"), ("wn2_pca16_s1", "wn2_ctrl_s1"))
 
 
 def _rows(runs: dict[str, str], split: str, models_dir: Path) -> pl.DataFrame:
@@ -38,16 +41,16 @@ def _scores(rank: pl.DataFrame) -> dict[str, float]:
     return {r["model"]: float(r["score"]) for r in rank.iter_rows(named=True)}
 
 
-def effect(scores: dict[str, float]) -> dict:
+def effect(scores: dict[str, float], pairs=PAIRS) -> dict:
     """Head − control per seed, their mean, and the seed spread of each arm."""
-    diffs = [scores[h] - scores[c] for h, c in PAIRS]
+    diffs = [scores[h] - scores[c] for h, c in pairs]
     return {"head_minus_control": diffs, "mean": sum(diffs) / len(diffs),
-            "seed_spread_head": abs(scores[PAIRS[0][0]] - scores[PAIRS[1][0]]),
-            "seed_spread_control": abs(scores[PAIRS[0][1]] - scores[PAIRS[1][1]])}
+            "seed_spread_head": abs(scores[pairs[0][0]] - scores[pairs[1][0]]),
+            "seed_spread_control": abs(scores[pairs[0][1]] - scores[pairs[1][1]])}
 
 
-def report(out_dir: Path, models_dir: Path = MODELS_DIR) -> dict:
-    runs = {**CORE, **WN2}
+def report(out_dir: Path, models_dir: Path = MODELS_DIR, with_pca: bool = True) -> dict:
+    runs = {**CORE, **WN2, **(PCA if with_pca else {})}
     out: dict = {"runs": runs}
     for split in ("val", "test"):
         rows = _rows(runs, split, models_dir)
@@ -57,6 +60,7 @@ def report(out_dir: Path, models_dir: Path = MODELS_DIR) -> dict:
         out[split] = {
             "ranking": rank.select("model", "score", "n").to_dicts(),
             "effect_of_latents": effect(scores),
+            **({"effect_of_pca16_latents": effect(scores, PCA_PAIRS)} if with_pca else {}),
             "per_output": m.select("model", "variable", "horizon_h", "n", "mae", "mae_raw", "skill", "skill_rmse").to_dicts(),
         }
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -73,10 +77,15 @@ def markdown(r: dict) -> str:
         lines += [f"### {title}", "", "| rank | model | score (mean RMSE skill, 8 outputs) |", "|---|---|---|"]
         lines += [f"| {i + 1} | {x['model']} | {x['score']:.4f} |" for i, x in enumerate(d["ranking"])]
         e = d["effect_of_latents"]
-        lines += ["", f"Latents (head − control): seed 0 {e['head_minus_control'][0]:+.4f}, seed 1 {e['head_minus_control'][1]:+.4f}, "
-                      f"mean {e['mean']:+.4f}; seed spread: head {e['seed_spread_head']:.4f}, control {e['seed_spread_control']:.4f}", ""]
+        for key, name in (("effect_of_latents", "All 512 latents"), ("effect_of_pca16_latents", "16 principal components")):
+            if key in d:
+                e = d[key]
+                lines += ["", f"{name} (head − control): seed 0 {e['head_minus_control'][0]:+.4f}, seed 1 {e['head_minus_control'][1]:+.4f}, "
+                              f"mean {e['mean']:+.4f}; seed spread: head {e['seed_spread_head']:.4f}, control {e['seed_spread_control']:.4f}"]
+        lines.append("")
         per = pl.DataFrame(d["per_output"])
-        want = ["transformer", "wn2_ctrl_s0", "wn2_ctrl_s1", "wn2_head_s0", "wn2_head_s1"]
+        want = [w for w in ("transformer", "wn2_ctrl_s0", "wn2_ctrl_s1", "wn2_head_s0", "wn2_head_s1", "wn2_pca16_s0", "wn2_pca16_s1")
+                if w in set(per["model"])]
         tab = (per.filter(pl.col("model").is_in(want))
                .with_columns(out=pl.col("variable") + " +" + pl.col("horizon_h").cast(pl.String) + " h")
                .pivot(on="model", index=["variable", "horizon_h", "out"], values="mae").sort("variable", "horizon_h"))

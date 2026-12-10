@@ -11,7 +11,9 @@ keeps ERA5's analysis window (observations up to ``s + 3 h``) before ``t``. A ro
 extracted span, or a station that has none) gets zeros and a 0 "present" flag.
 
 **Inputs.** Latents are normalised per dimension with means/stds of the training rows' latents, kept in the
-checkpoint. The latent table (``(times × stations + 1) × 512`` float16, ~2.1 GB for 2016-2026) is loaded once and
+checkpoint. With ``latent_pcs`` = k > 0 they are then projected on their k leading principal components (fitted on
+the training rows' latents, each scaled to unit variance), so the head sees k numbers instead of 512: the first full
+runs overfit, the latents letting the model memorise the training years' weather. The latent table (``(times × stations + 1) × 512`` float16, ~2.1 GB for 2016-2026) is loaded once and
 gathered per batch, on the GPU when there is one; per-row copies (≥ 9 GB for the training set) are never made.
 """
 
@@ -73,6 +75,7 @@ class WN2Config(SequenceConfig):
     latent_delay_h: int = 9
     latent_hidden: int = 64
     use_latents: bool = True
+    latent_pcs: int = 0  # 0 = all dimensions; k > 0 = the k leading principal components of the training latents
 
 
 class WN2TransformerModel(SequenceModel):
@@ -84,6 +87,7 @@ class WN2TransformerModel(SequenceModel):
         super().__init__(config, **overrides)
         self.latent_mean: list[float] | None = None
         self.latent_std: list[float] | None = None
+        self.latent_pca: list[list[float]] | None = None  # (k, d) components, rows scaled by 1 / their std
         self._device_table: tuple[str, Any] | None = None
 
     # --- the latent table ---------------------------------------------------------------------------
@@ -110,7 +114,9 @@ class WN2TransformerModel(SequenceModel):
     # --- hooks of SequenceModel ---------------------------------------------------------------------
 
     def _n_extra(self) -> int:
-        return self._table()[2].shape[-1] + 1 if self.config.use_latents else 0  # + the present flag
+        if not self.config.use_latents:
+            return 0
+        return (self.config.latent_pcs or self._table()[2].shape[-1]) + 1  # + the present flag
 
     def _extra_hidden(self) -> int:
         return self.config.latent_hidden
@@ -126,8 +132,15 @@ class WN2TransformerModel(SequenceModel):
             raise ValueError("no training row has a latent; check latents_dir and latent_delay_h")
         x = flat[used].astype(np.float64)
         mean, std = x.mean(0), x.std(0)
-        self.latent_mean = mean.tolist()
-        self.latent_std = np.where(std > 1e-6, std, 1.0).tolist()
+        std = np.where(std > 1e-6, std, 1.0)
+        self.latent_mean, self.latent_std = mean.tolist(), std.tolist()
+        self.latent_pca = None
+        k = self.config.latent_pcs
+        if k:
+            z = (x - mean) / std
+            _, sv, vt = np.linalg.svd(z, full_matrices=False)
+            pc_std = sv[:k] / np.sqrt(max(len(z) - 1, 1))
+            self.latent_pca = (vt[:k] / np.where(pc_std > 1e-9, pc_std, 1.0)[:, None]).tolist()
         self._device_table = None
 
     def _extra_rows(self, f: Features) -> np.ndarray | None:
@@ -141,10 +154,13 @@ class WN2TransformerModel(SequenceModel):
             lat = self._table()[2]
             flat = lat.reshape(-1, lat.shape[-1])
             mean, std = np.asarray(self.latent_mean, np.float32), np.asarray(self.latent_std, np.float32)
-            table = np.zeros((len(flat) + 1, flat.shape[1]), np.float16)  # last row: no latent → 0
+            proj = None if self.latent_pca is None else np.asarray(self.latent_pca, np.float32).T  # (d, k)
+            width = flat.shape[1] if proj is None else proj.shape[1]
+            table = np.zeros((len(flat) + 1, width), np.float16)  # last row: no latent → 0
             for i in range(0, len(flat), 200_000):
                 j = min(i + 200_000, len(flat))  # the table has one more row (no latent) than flat
-                table[i:j] = ((flat[i:j].astype(np.float32) - mean) / std).astype(np.float16)
+                z = (flat[i:j].astype(np.float32) - mean) / std
+                table[i:j] = (z if proj is None else z @ proj).astype(np.float16)
             self._device_table = (key, torch.from_numpy(table).to(device))
         table = self._device_table[1]
         idx = torch.from_numpy(np.ascontiguousarray(rows)).to(device)
@@ -152,10 +168,11 @@ class WN2TransformerModel(SequenceModel):
         return torch.cat([table[idx].float(), present], dim=1)
 
     def _ckpt_extra(self) -> dict[str, Any]:
-        return {"latent_mean": self.latent_mean, "latent_std": self.latent_std}
+        return {"latent_mean": self.latent_mean, "latent_std": self.latent_std, "latent_pca": self.latent_pca}
 
     def _load_extra(self, ckpt: dict[str, Any]) -> None:
         self.latent_mean, self.latent_std = ckpt.get("latent_mean"), ckpt.get("latent_std")
+        self.latent_pca = ckpt.get("latent_pca")
         self._device_table = None
 
     def fit(self, train: Features, val: Features | None = None) -> dict[str, Any]:
@@ -165,7 +182,7 @@ class WN2TransformerModel(SequenceModel):
             info["latents"] = {
                 "dir": str(self._path()), "times": int(len(times)), "stations": int(len(ids)), "dim": int(lat.shape[-1]),
                 "first": str(np.datetime64(int(times[0]), "ns")), "last": str(np.datetime64(int(times[-1]), "ns")),
-                "delay_h": self.config.latent_delay_h,
+                "delay_h": self.config.latent_delay_h, "pcs": self.config.latent_pcs,
                 "train_coverage": self._rows_and_coverage(train)[1],
                 "val_coverage": self._rows_and_coverage(val)[1] if val is not None and val.table.height else None,
             }

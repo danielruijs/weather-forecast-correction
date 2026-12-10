@@ -158,3 +158,21 @@ def test_inconsistent_latent_files_are_refused(tmp_path):
         wn2_head.load_station_latents(tmp_path / "b")
     with pytest.raises(FileNotFoundError):
         wn2_head.load_station_latents(tmp_path / "empty")
+
+
+def test_principal_components(feats, tmp_path):
+    """latent_pcs = k: k whitened components fitted on the training rows, kept through save/reload."""
+    write_latents(tmp_path / "l", [1000, 1001, 1002], snapshots(first=START - timedelta(days=1)), seed=5)
+    m = wn2_head.WN2TransformerModel(latents_dir=str(tmp_path / "l"), latent_pcs=3, **SMALL)
+    assert m._n_extra() == 4
+    cut = int(feats.table.height * 0.7)
+    train, val = Features(feats.table[:cut], feats.seq[:cut]), Features(feats.table[cut:], feats.seq[cut:])
+    info = m.fit(train, val)
+    assert info["n_extra_inputs"] == 4 and info["latents"]["pcs"] == 3
+    rows, _ = m._rows_and_coverage(train)
+    x = m._extra_batch(np.unique(rows), torch.device("cpu")).numpy()[:, :3]
+    np.testing.assert_allclose(x.std(0), 1, atol=0.02)  # whitened on the training rows (float16 table)
+    np.testing.assert_allclose(np.corrcoef(x.T), np.eye(3), atol=0.05)  # uncorrelated components
+    m.save(tmp_path / "model")
+    wn2_head._TABLES.clear()
+    np.testing.assert_array_equal(load_model(tmp_path / "model").predict(val), m.predict(val))

@@ -12,7 +12,8 @@ from forecast_correction.wn2 import head_report
 
 # noise of each run's prediction around the true error, in units of that output's spread: smaller = better
 NOISE = {"raw": None, "rolling_bias": 2.0, "xgboost": 0.9, "lstm": 0.7, "transformer": 0.6,
-         "wn2_head_s0": 0.4, "wn2_head_s1": 0.45, "wn2_ctrl_s0": 0.6, "wn2_ctrl_s1": 0.62}
+         "wn2_head_s0": 0.4, "wn2_head_s1": 0.45, "wn2_ctrl_s0": 0.6, "wn2_ctrl_s1": 0.62,
+         "wn2_pca16_s0": 0.65, "wn2_pca16_s1": 0.7}
 
 
 @pytest.fixture
@@ -22,7 +23,7 @@ def models_dir(tmp_path):
     f = make_fake_features(n_stations=3, days=10)
     y = f.table.select(pl.col(LABELS).cast(pl.Float32)).to_numpy()
     rng = np.random.default_rng(0)
-    runs = {**head_report.CORE, **head_report.WN2}
+    runs = {**head_report.CORE, **head_report.WN2, **head_report.PCA}
     for label, rel in runs.items():
         d = tmp_path / rel
         d.mkdir(parents=True)
@@ -42,9 +43,10 @@ def test_report(models_dir, tmp_path):
         e = r[split]["effect_of_latents"]
         assert all(d > 0 for d in e["head_minus_control"]) and e["mean"] > max(e["seed_spread_head"], e["seed_spread_control"])
         assert {x["model"] for x in r[split]["per_output"]} == set(NOISE)
+        assert all(d < 0 for d in r[split]["effect_of_pca16_latents"]["head_minus_control"])  # PCA arm noisier here
     assert json.loads((tmp_path / "out" / "report.json").read_text())["runs"]["transformer"] == "transformer/v1"
     md = (tmp_path / "out" / "report.md").read_text()
-    assert "Validation" in md and "| 1 | wn2_head_s0 |" in md and "t2m +24 h" in md
+    assert "Validation" in md and "| 1 | wn2_head_s0 |" in md and "t2m +24 h" in md and "16 principal components" in md
 
 
 def test_effect():
