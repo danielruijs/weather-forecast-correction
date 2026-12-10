@@ -197,7 +197,11 @@ def cache_entries(current: pl.DataFrame, history: pl.DataFrame, stations: pl.Dat
         for s, fs in forecasts.items()
     }
     listed = stations.filter(pl.col("station_id").is_in(list(forecasts))).sort("name")
-    entries["stations"] = [{"station_id": str(r["station_id"]), "name": r["name"], "lat": r["lat"], "lon": r["lon"]} for r in listed.iter_rows(named=True)]
+    entries["stations"] = [
+        {"station_id": str(r["station_id"]), "name": r["name"], "lat": r["lat"], "lon": r["lon"],
+         "corrected_temperature_c": {str(f["horizon_h"]): f["temperature_c"]["corrected"] for f in forecasts[r["station_id"]]}}
+        for r in listed.iter_rows(named=True)
+    ]
     scored = week.filter(pl.col("observed").is_not_null())
     entries["performance"] = {"days": days, "stations": scored["station_id"].n_unique(), "by_horizon": _by_horizon(_performance(week, ("variable", "horizon_h")))}
     return entries

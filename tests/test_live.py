@@ -74,6 +74,7 @@ def test_issue_archive_verify_and_cache(tmp_path):
     e = entries["station:1000"]
     assert e["issued_at"] == "2025-03-02T13:00:00Z" and e["model_version"] == "raw-v-test"
     assert [x["horizon_h"] for x in e["forecasts"]] == [1, 6, 12, 24]
+    assert entries["stations"][0]["corrected_temperature_c"] == {str(x["horizon_h"]): x["temperature_c"]["corrected"] for x in e["forecasts"]}
     assert e["forecasts"][3]["precipitation_mm_h"]["interval_90"] is None  # inf half-width → no interval
     past = [x for x in e["recent_history"] if x["horizon_h"] == 1]
     assert past == [{
