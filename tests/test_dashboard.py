@@ -6,9 +6,22 @@ from datetime import UTC, datetime
 
 from fastapi.testclient import TestClient
 
-from forecast_correction.dashboard import EXAMPLE, STALE_AFTER, create_app
+from forecast_correction.dashboard import STALE_AFTER, create_app
 
-ISSUED = datetime.fromisoformat(EXAMPLE["issued_at"])
+# a station response as the hourly predictor writes it (one horizon; production has all four)
+STATION = {
+    "station_id": "98230",
+    "issued_at": "2026-11-24T14:00:00Z",
+    "model_version": "pilot-v1",
+    "forecasts": [{
+        "target_at": "2026-11-24T15:00:00Z",
+        "horizon_h": 1,
+        "temperature_c": {"raw": 3.2, "corrected": 2.8, "interval_90": [1.6, 4.0]},
+        "precipitation_mm_h": {"raw": 0.2, "corrected": 0.1, "interval_90": [0.0, 0.6]},
+    }],
+    "recent_history": [],
+}
+ISSUED = datetime.fromisoformat(STATION["issued_at"])
 
 
 def client(cache: dict, now: datetime) -> TestClient:
@@ -16,10 +29,10 @@ def client(cache: dict, now: datetime) -> TestClient:
 
 
 def test_dashboard():
-    no_interval = {**EXAMPLE, "station_id": "1", "forecasts": [{**EXAMPLE["forecasts"][0], "temperature_c": {"raw": 3.2, "corrected": 2.8}}]}
+    no_interval = {**STATION, "station_id": "1", "forecasts": [{**STATION["forecasts"][0], "temperature_c": {"raw": 3.2, "corrected": 2.8}}]}
     cache = {
         "stations": [{"station_id": "98230", "name": None, "lat": 59.35, "lon": 18.06}, {"station_id": "1", "name": "One", "lat": None, "lon": None}],
-        "station:98230": EXAMPLE,
+        "station:98230": STATION,
         "station:1": no_interval,
     }
     fresh = client(cache, ISSUED + STALE_AFTER)
@@ -27,7 +40,7 @@ def test_dashboard():
 
     assert "<select" in fresh.get("/").text
     assert fresh.get("/api/stations").json() == cache["stations"]
-    assert fresh.get("/api/stations/98230").json() == {**EXAMPLE, "stale": False}
+    assert fresh.get("/api/stations/98230").json() == {**STATION, "stale": False}
     assert stale.get("/api/stations/98230").json()["stale"] is True
     assert fresh.get("/api/stations/1").json()["forecasts"][0]["temperature_c"] == {"raw": 3.2, "corrected": 2.8}
     assert fresh.get("/api/stations/2").status_code == 404

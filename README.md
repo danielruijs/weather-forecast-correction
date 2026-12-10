@@ -19,3 +19,5 @@ Baselines, XGBoost, TabPFN, LSTM and Transformer, the shared training flow and `
 Station forecast page (FastAPI on Modal) that reads the hourly predictor's cache; commands in
 [src/forecast_correction/modal_web.py](src/forecast_correction/modal_web.py), cache contract in
 [src/forecast_correction/dashboard.py](src/forecast_correction/dashboard.py).
+
+![Dashboard: station map and the issued forecast](docs/dashboard/overview.png)
