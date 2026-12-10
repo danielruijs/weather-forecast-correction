@@ -335,7 +335,7 @@ function paint() { if (CUR) { out.innerHTML = render(CUR); document.getElementBy
 function paintMap() {  // number tags at the chosen horizon; tags that would overlap shrink to dots
   if (!map) return;
   const any = STATIONS.find(s => s.corrected_temperature_c);
-  document.getElementById("legend-text").textContent = any ? "Corrected temperature at +" + H + " h, " + when(Date.parse(CUR_ISSUED()) + H * 3600e3) : "";
+  document.getElementById("legend-text").textContent = !any ? "" : "Corrected temperature at +" + H + " h" + (CUR ? ", " + when(Date.parse(CUR.issued_at) + H * 3600e3) : "");
   for (const s of STATIONS) { const m = markers[s.station_id]; if (!m) continue;
     const v = s.corrected_temperature_c && s.corrected_temperature_c[String(H)], el = m.getElement().querySelector("b"), c = v == null ? ["", "#7d8b99", "#fff"] : step(v);
     el.textContent = v == null ? "" : deg(v); el.style.background = c[1]; el.style.color = c[2];
@@ -347,7 +347,6 @@ function paintMap() {  // number tags at the chosen horizon; tags that would ove
   declutter();
   requestAnimationFrame(() => document.getElementById("map").classList.add("ready"));
 }
-function CUR_ISSUED() { return (CUR && CUR.issued_at) || new Date().toISOString(); }
 function declutter() {  // greedy: a tag (and its name) that would touch one already shown becomes a dot
   const ids = STATIONS.map(s => s.station_id).filter(i => markers[i]);
   const order = [SEL, ...ids.filter(i => ANCHOR[i] && i !== SEL), ...ids.filter(i => !ANCHOR[i] && i !== SEL)];
