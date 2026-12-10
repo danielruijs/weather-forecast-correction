@@ -70,6 +70,10 @@ class Reader:
     def close(self) -> None:
         self.pool.shutdown(wait=False, cancel_futures=True)
 
+    def forget(self, before: datetime) -> None:
+        """Drop cached fields older than ``before`` (a long sequential run would otherwise keep them all)."""
+        self._cache = {k: a for k, a in self._cache.items() if k[1] >= before}
+
     def _to_1deg(self, a: np.ndarray) -> np.ndarray:
         return grid.regrid(a, *self.weights) if self.regrid else a[..., self.order, :].astype(np.float32)
 
@@ -90,12 +94,14 @@ class Reader:
         return {k: self._cache[k] for k in keys}
 
     def snapshot(self, times: list[datetime], extra_vars: tuple[str, ...] = (), fallback: "Reader | None" = None,
-                 fallback_lag: timedelta = timedelta(0)) -> xr.Dataset:
+                 fallback_lag: timedelta = timedelta(0), n_template: int = 0) -> xr.Dataset:
         """One batch with ``times`` (6-hourly, oldest first) in the WN2 layout. ``extra_vars``: target-only
         variables of the task (precipitation, cyclone fields), filled with NaN; the forward pass only
         needs them as a template. Input variables this store lacks come from ``fallback``, taken
         ``fallback_lag`` earlier (HRES has no SST: live, the newest ERA5T SST is ~6 days old); static
-        fields from ``fallback`` without lag. ``self.borrowed`` lists what came from the fallback."""
+        fields from ``fallback`` without lag. ``self.borrowed`` lists what came from the fallback.
+        The last ``n_template`` times are not read but NaN: the target time of a latent-only pass, where the
+        model needs only its date (for the forcings), not its data."""
         own = tuple(v for v in LEVEL_VARS + SURFACE_VARS if v in self.ds)
         missing = tuple(v for v in LEVEL_VARS + SURFACE_VARS if v not in self.ds)
         own_static = tuple(v for v in STATIC_VARS if v in self.ds)
@@ -103,10 +109,14 @@ class Reader:
         if (missing or missing_static) and fallback is None:
             raise ValueError(f"{self.url} lacks {missing + missing_static}; pass a fallback reader")
         self.borrowed = missing + missing_static
-        f = self.fields(times, own)
+        read = times[:len(times) - n_template]
+        f = self.fields(read, own)
         if missing:
-            got = fallback.fields([t - fallback_lag for t in times], missing)
-            f.update({(v, t): got[v, t - fallback_lag] for v in missing for t in times})
+            got = fallback.fields([t - fallback_lag for t in read], missing)
+            f.update({(v, t): got[v, t - fallback_lag] for v in missing for t in read})
+        for t in times[len(read):]:
+            for v in own + missing:
+                f[v, t] = np.full_like(f[v, read[0]], np.nan)
         static = self.fields(times[:1], own_static)
         if missing_static:
             static.update(fallback.fields(times[:1], missing_static))
