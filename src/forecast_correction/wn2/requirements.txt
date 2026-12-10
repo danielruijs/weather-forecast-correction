@@ -1,0 +1,30 @@
+# The WN2 environment (#17): the Modal image in modal_wn2.py and the local test env (README.md) install this.
+# Python 3.12. weathernext itself is installed separately with --no-deps: its own requirements (setup.py of
+# v0.3.0) are the block below, minus `colabtools` (Colab only); on Modal jax gets the [cuda12] extra.
+chex
+dask
+dinosaur-dycore
+dm-haiku
+dm-tree
+gdm-xarray-jax @ git+https://github.com/google-deepmind/xarray_jax.git@v0.1.1
+fiddle
+h5netcdf
+jax
+jraph
+matplotlib
+numpy
+pandas
+pyproj
+rtree  # trimesh needs it to build the grid-to-mesh graph
+scipy
+trimesh
+typing_extensions
+xarray<=2026.2.0
+xarray_tensorstore
+
+# ours
+h5py  # h5netcdf >= 1.8 no longer installs its HDF5 backend
+zarr
+gcsfs
+psutil
+pytest
