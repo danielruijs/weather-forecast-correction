@@ -4,10 +4,13 @@ Optional extension, separate from the selected core model (#12). Plan: a frozen 
 backbone gives a representation of the large-scale weather near each station; a small head trained by
 us combines it with our tabular features to predict MEPS's error ([project plan](../../../docs/project-plan.md#weathernext-2-head-extension)).
 
-This directory holds **step 1 of #17: the feasibility check**, the go / no-go point before scaling.
+This directory holds **step 1 of #17, the feasibility check** (the go / no-go point; result: go), and **step 2,
+the latents for every 6-hourly snapshot**. Step 3, training and evaluating the head, is still to do.
 
 ```
-uv run modal run -m forecast_correction.modal_wn2          # feasibility run on one snapshot (2022-12-01 12Z), L4 GPU
+uv run modal run -m forecast_correction.modal_wn2::main    # feasibility run on one snapshot (2022-12-01 12Z), L4 GPU
+uv run modal deploy -m forecast_correction.modal_wn2       # the extraction runs on the deployed app
+uv run python -m forecast_correction.modal_wn2             # latents for every month (skips months already done)
 ```
 
 | file | what |
@@ -16,6 +19,7 @@ uv run modal run -m forecast_correction.modal_wn2          # feasibility run on 
 | `era5.py` | snapshots (t − 6 h, t, t + 6 h) from public Google Cloud stores in WN2's input layout |
 | `model.py` | WN2-Mini, frozen, returning the mesh latents together with the +6 h forecast |
 | `feasibility.py` | the measurement run, the full-run estimate and the go / no-go verdict |
+| `extract.py` | latents for every snapshot, one file per month; `load()` reads them back |
 | `requirements.txt` | the WN2 environment (Modal image and local tests) |
 | `../modal_wn2.py` | the Modal app (own image: Python 3.12, JAX + CUDA, `weathernext` v0.3.0) |
 
@@ -167,5 +171,62 @@ Found on the way (fixed, now covered by tests):
   rule the two inputs give the same latents.
 - **ARCO's time axis is allocated to 2050**; unpublished times read as NaN, so the reader refuses all-NaN fields.
 
-Next (#17 step 2): extract latents for all snapshots (parallel containers, WB2 until 2023-01-10, ARCO after) with
-the point-in-time rule above, then train the head on latents + tabular features under the §6 splits.
+## Latents for every snapshot (step 2)
+
+A **snapshot** `s` (00/06/12/18 UTC) is the model run on ERA5 at `s − 6 h` and `s`; its latents describe the
+atmosphere at `s`. Every snapshot from 2016-10-31 00Z (a day before the first training month) to 2026-11-22 18Z is
+extracted: 14,700 snapshots in 122 monthly files. Which snapshot an issue time may use is decided when the head's
+training rows are built, with the point-in-time rule above (`s + L ≤ t`).
+
+`/wn2/latents/mini2023_seed0/<YYYY-MM>.npz` on the training Volume (version = checkpoint + seed):
+
+| array | shape | what |
+|---|---|---|
+| `times` | (n,) datetime64 | snapshot times `s`, 6-hourly, UTC |
+| `source` | (n,) str | `wb2` (WeatherBench2 1°, until 2023-01-10 18Z) or `arco` (ARCO-ERA5 0.25° → 1°, after) |
+| `station_id`, `node_index`, `node_weight`, `node_km` | (142,), (142, 3) | each station's 3 nearest mesh nodes and inverse-distance weights |
+| `station_latents` | (n, 142, 512) float16 | the stations' weighted node latents |
+| `region_node_index`, `region_node_lat/lon` | (40,) | every mesh node in 53–71° N, 8–27° E (all station nodes included) |
+| `region_latents` | (n, 40, 512) float16 | their latents, for other station weightings without rerunning the model |
+
+`<YYYY-MM>.json` holds the snapshot count, sources, timings and provenance (checkpoint, seed, attention, device,
+XLA flags, git commit). `extract.load(dir)` concatenates months and checks they share stations and nodes and that
+times strictly increase.
+
+How it runs: one spawned call per month on the deployed app, at most 20 L4 containers. Each loads the model
+once; per snapshot it reads only the new input frame (the +6 h target is a template, never read) while the GPU
+runs the previous snapshot. Files are written atomically and finished months are skipped, so the job can simply be
+run again after a failure. (`modal run` with `starmap` cancelled long months when the client's map ended; spawning on
+the deployed app does not depend on the client.)
+
+Pilot checks (2022-12, 2023-01):
+
+- the extracted 2022-12-01 12Z latents are **bit-identical** to the feasibility run's WB2-input latents;
+- at the WB2 → ARCO switch (2023-01-10 18Z → 01-11 00Z) the latents change by 0.78 (median relative change over
+  stations), the most in the two months, but a feasibility run on 2023-01-10 12Z shows both sources giving the same
+  latents to 0.1 % (0.46 % max) while that day's 6-h change was 0.54, and the next transition (ARCO on both sides)
+  is 0.75: a stormy day, not the source switch;
+- per snapshot on an L4: 1.6 s forward; reading adds ~0 s for WB2 months (overlapped) and ~3 s for ARCO months.
+
+### Result (2026-12-10, commit `6a13aba`)
+
+All 122 months, **14,700 snapshots**, 0 failures, in **13.3 L4 container-hours** (~1 h wall-clock, ≤ 20 containers;
+1.5 s forward and 1.7 s waiting for reads per snapshot). 2.6 GB on the Volume.
+
+Checked on the downloaded files:
+
+- complete: exactly the expected 6-hourly times, 2016-10-31 00Z → 2026-11-22 18Z; all values finite (|x| ≤ 24.7);
+  stations and nodes identical in every file; the same commit, checkpoint, seed, device (L4) and deterministic
+  XLA flag in every `.json`;
+- sources: `wb2` for 9,052 snapshots, exactly up to 2023-01-10 18Z, `arco` for the 5,648 after;
+- reproducible: the two pilot months, extracted again with `--force`, are bit-identical to the first extraction;
+- station latents equal the inverse-distance mix of the stored region latents (to float16 rounding, 0.015);
+- no level shift at the source switch: the mean station-latent norm steps +1.04 from the 60 days before 10 January
+  2023 to the 60 days after, within the same seasonal step in other years (+0.31 to +1.34); yearly means 22.5–23.1
+  (2016: 24.5, only its winter months);
+- one file came down corrupted once (bad CRC in `2024-07.npz`); the copy on the Volume is intact (two fresh downloads
+  identical and valid). `np.load` raises on such a file, so it cannot pass silently.
+
+Next (#17 step 3): build training rows that pair each issue time `t` with the newest snapshot `s + L ≤ t`, train the
+head on station latents + tabular features under the §6 splits, and evaluate it on the test year, kept separate from
+the selected core model.
