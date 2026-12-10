@@ -57,9 +57,10 @@ def test_regrid_leaves_out_nan_and_masks_mostly_missing_cells(weights):
     out = grid.regrid(f, *weights)
     # cell 0° spans -0.5 … 0.5: its 0.25° sources 359.5 (half), 359.75, 0, 0.25, 0.5 (half); valid 2.5 of 4 widths
     assert out[90, 0] == pytest.approx(280.0)
-    # cell 1° spans 0.5 … 1.5: valid 0.5 (half) and 0.75 → 1.5 of 4 widths, under half → NaN
-    assert np.isnan(out[90, 1])
-    assert grid.regrid(f, *weights, min_valid=0.3)[90, 1] == pytest.approx(280.0)
+    # cell 1° spans 0.5 … 1.5: valid 0.5 (half) and 0.75 → 1.5 of 4 widths: kept by default (as WeatherBench2),
+    # NaN when at least half must be valid
+    assert out[90, 1] == pytest.approx(280.0)
+    assert np.isnan(grid.regrid(f, *weights, min_valid=0.5)[90, 1])
     assert np.isnan(out[90, 2]) and np.isnan(out[90, 359])  # nothing valid
 
 

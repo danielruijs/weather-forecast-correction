@@ -67,6 +67,9 @@ class Reader:
         self.seconds = {"fetch": 0.0, "regrid": 0.0}
         self._cache: dict[tuple[str, datetime], np.ndarray] = {}
 
+    def close(self) -> None:
+        self.pool.shutdown(wait=False, cancel_futures=True)
+
     def _to_1deg(self, a: np.ndarray) -> np.ndarray:
         return grid.regrid(a, *self.weights) if self.regrid else a[..., self.order, :].astype(np.float32)
 

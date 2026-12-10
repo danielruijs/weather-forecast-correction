@@ -163,6 +163,7 @@ def run(issue: datetime, stations: list[dict], out_dir: Path, *, split: str = DE
 
     # 2. the snapshot
     reader = era5.Reader(stores.era5)
+    readers = [reader]
     n0, start = net_bytes(), time.perf_counter()
     snap = reader.snapshot(times, m.target_only_variables)
     report["era5"] = {"times": [x.isoformat() for x in times], "regridded": reader.regrid, "read_bytes": net_bytes() - n0,
@@ -177,6 +178,7 @@ def run(issue: datetime, stations: list[dict], out_dir: Path, *, split: str = DE
                          "host_peak_rss_bytes": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * (1 if _is_mac() else 1024),
                          "latent_shape": list(second.latents.shape),
                          "latents_deterministic": bool(np.array_equal(first.latents, second.latents)),
+                         "latents_run_to_run": latent_diff(first.latents, second.latents),
                          "latents_finite": bool(np.isfinite(second.latents).all())}
     report["forecast_rmse_6h"] = _forecast_checks(second.forecast, snap)
 
@@ -212,11 +214,13 @@ def run(issue: datetime, stations: list[dict], out_dir: Path, *, split: str = DE
     report["comparisons"] = {"era5_6h_earlier": {"station_latents": latent_diff(ours, grid.combine(earlier.latents, idx, w))}}
     if compare_wb2 and times[-1] <= stores.wb2_end:
         wb = era5.Reader(stores.wb2)
+        readers.append(wb)
         n0 = net_bytes()
         snap_wb = wb.snapshot(times, m.target_only_variables)
         report["comparisons"]["wb2_1deg"] = {"bytes_per_time": (net_bytes() - n0) / len(times), **compare(snap_wb, "wb2")}
     if compare_hres and times[-1] <= stores.hres_end:
         hres = era5.Reader(stores.hres)
+        readers.append(hres)
         n0 = net_bytes()
         snap_hres = hres.snapshot(times, m.target_only_variables, fallback=reader, fallback_lag=SST_LAG)
         report["comparisons"]["hres_analysis"] = {"from_era5": list(hres.borrowed), "sst_lag_days": SST_LAG.days,
@@ -232,6 +236,8 @@ def run(issue: datetime, stations: list[dict], out_dir: Path, *, split: str = DE
         wb2_bytes_per_time=wb2["bytes_per_time"] if wb2 else None, wb2_end=stores.wb2_end)
     report["verdict"] = verdict(report)
 
+    for r in readers:
+        r.close()
     np.savez_compressed(out_dir / "latents.npz", **arrays)
     (out_dir / "report.json").write_text(json.dumps(report, indent=2))
     return report

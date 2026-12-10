@@ -55,10 +55,16 @@ def conservative_weights(src_lat, src_lon, dst_lat=DST_LAT, dst_lon=DST_LON) -> 
     return w_lat / w_lat.sum(1, keepdims=True), w_lon / w_lon.sum(1, keepdims=True)
 
 
-def regrid(field: np.ndarray, w_lat: np.ndarray, w_lon: np.ndarray, min_valid: float = 0.5) -> np.ndarray:
+# WeatherBench2's 1° ERA5 (what WN2-Mini was trained on) keeps a cell valid if any of its sources is:
+# measured on 2022-12-01 12Z, ``min_valid=0.5`` NaN'd 61 of 272 SST cells around Sweden's coasts that WB2
+# has, and moved coastal station latents by up to 22 %
+ANY_VALID = 1e-6
+
+
+def regrid(field: np.ndarray, w_lat: np.ndarray, w_lon: np.ndarray, min_valid: float = ANY_VALID) -> np.ndarray:
     """``field (..., n_src_lat, n_src_lon)`` → ``(..., n_dst_lat, n_dst_lon)`` float32. NaN source cells
     (sea surface temperature over land) are left out of the mean; a destination cell with less than
-    ``min_valid`` of its area valid becomes NaN."""
+    ``min_valid`` of its area valid becomes NaN (default: only cells with no valid source, as WeatherBench2)."""
     field = np.asarray(field, dtype=np.float32)
     valid = np.isfinite(field)
     w_lat, w_lon = w_lat.astype(np.float32), w_lon.astype(np.float32)

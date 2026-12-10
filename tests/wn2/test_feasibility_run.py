@@ -30,6 +30,7 @@ def test_report_written_and_complete(run):
     assert report["era5"]["regridded"] is True and report["era5"]["times"][1] == fakes.ISSUE.isoformat()
     assert report["forward"]["latent_shape"] == [10242, 512]
     assert report["forward"]["latents_deterministic"] and report["forward"]["latents_finite"]
+    assert report["forward"]["latents_run_to_run"]["relative_diff_max"] == 0  # CPU: bit for bit
     assert report["model"]["mesh_nodes"] == 10242 and report["model"]["attention"] == "triblockdiag_mha"
 
 

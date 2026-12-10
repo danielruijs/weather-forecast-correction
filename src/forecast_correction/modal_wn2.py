@@ -33,7 +33,12 @@ image = (
     .pip_install_from_requirements(str(REQUIREMENTS))
     .pip_install("jax[cuda12]")
     .run_commands(f"pip install --no-deps '{WEATHERNEXT}'")
-    .env({"XLA_PYTHON_CLIENT_PREALLOCATE": "false"})  # so the peak GPU memory is what the model uses
+    .env({
+        "XLA_PYTHON_CLIENT_PREALLOCATE": "false",  # so the peak GPU memory is what the model uses
+        # without it the GNN's scatter-adds sum in a different order on each GPU run, so the same input gave
+        # latents that were not bit-identical (first run, 2026-12-10); deterministic ops make them reproducible
+        "XLA_FLAGS": "--xla_gpu_deterministic_ops=true",
+    })
     .add_local_python_source("forecast_correction")
 )
 

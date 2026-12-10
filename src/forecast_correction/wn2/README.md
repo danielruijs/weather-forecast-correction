@@ -128,6 +128,44 @@ Consequences for the head:
 - If the head is ever used live, a stricter test is to evaluate it on test-year latents computed from HRES.
   Open data keeps only ~3 days, so that needs either archiving HRES from now on or another archive (e.g. TIGGE).
 
-## Results
+## Results (2026-12-10, run `20261210T082201Z`): **go**
 
-Pending the first run.
+One snapshot, 2022-12-01 12Z, Mini_<2023, 142 stations, NVIDIA L4 on Modal (jax 0.12.1, weathernext 0.3.0,
+deterministic GPU ops). Report: `/wn2/feasibility/20261210T082201Z/report.json` on the training Volume.
+
+| # | criterion | measured | pass |
+|---|---|---|---|
+| 1 | runs on a 24 GB GPU, latents finite and reproducible | peak 3.5 GB GPU; latents 10,242 × 512, finite, bit-identical across runs | ✓ |
+| 2 | +6 h forecast beats persistence | 2 m T 0.89 vs 2.66 K; MSLP 42 vs 247 Pa; Z500 27 vs 234 m²/s²; T850 0.53 vs 1.44 K | ✓ |
+| 3 | full run ≤ 1 day on ≤ 20 containers | ~1.5 h wall-clock on 20 containers (24 container-hours of reading, 6.1 L4-hours of forward passes) | ✓ |
+| 4 | HRES input moves latents less than 6 h of weather | median relative change 0.13 (HRES) vs 0.27 (6 h); cosine ≥ 0.97 for every station | ✓ |
+
+Costs and sizes:
+
+- **Model:** 56.7 M parameters, 227 MB download, compile 15 s, then **1.5 s per snapshot** on the L4.
+- **ERA5 from ARCO:** **681 MB per time** (more than the plan's 0.5 GB: all 37 levels come in one chunk), 5.4 s
+  read + 0.4 s regrid. All 14,697 snapshots (2016-11 → 2026-11, 6-hourly): **10.0 TB**. Using WeatherBench2's 1° copy
+  (70 MB per time) until 2023-01-10 and ARCO after: **4.5 TB**.
+- **Stored:** 2.1 GB of station latents (float16), 0.6 GB for the 40 mesh nodes in the Sweden box.
+- **Stations:** nearest mesh node 83 km away (median), at most 130 km.
+
+What the comparisons show:
+
+- **Our regrid = WeatherBench2's.** Fields agree to ~1e-6 of their spread and the station latents to 0.1 % (median,
+  0.3 % max), so the two sources can be mixed: WB2 1° until 2023-01-10, ARCO after.
+- **HRES vs ERA5 input.** Fields differ by 1.6 % (T) to 15 % (10 m wind) of their spread, vertical velocity by 71 %.
+  The +6 h forecast is somewhat worse from HRES (2 m T 1.15 vs 0.89 K, T850 0.83 vs 0.53 K), which suggests Mini was
+  trained on ERA5, but the station latents change half as much as 6 h of weather does. A head trained on ERA5
+  latents should transfer to HRES live; how much skill it loses is for the test-year evaluation to show.
+
+Found on the way (fixed, now covered by tests):
+
+- **GPU non-determinism.** Without `--xla_gpu_deterministic_ops=true` the same input gave latents that were not
+  bit-identical between runs (the GNN's scatter-adds sum in a different order each time).
+- **SST mask.** WeatherBench2 keeps a 1° SST cell if any of its 0.25° sources is sea. Our first rule (at least half)
+  masked 61 of 272 coastal and Baltic cells around Sweden and moved coastal station latents by up to 22 %; with WB2's
+  rule the two inputs give the same latents.
+- **ARCO's time axis is allocated to 2050**; unpublished times read as NaN, so the reader refuses all-NaN fields.
+
+Next (#17 step 2): extract latents for all snapshots (parallel containers, WB2 until 2023-01-10, ARCO after) with
+the point-in-time rule above, then train the head on latents + tabular features under the §6 splits.

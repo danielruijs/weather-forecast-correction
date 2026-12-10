@@ -78,8 +78,8 @@ def test_extra_levels_are_never_read(stores):
 def test_sst_stays_missing_over_land(stores, sample):
     sst = era5.Reader(stores["arco"]).snapshot(fakes.SAMPLE_TIMES)["sea_surface_temperature"].isel(batch=0, time=1).values
     ref = np.isnan(sample["sea_surface_temperature"].isel(batch=0, time=1).values)
-    assert abs(np.isnan(sst).mean() - ref.mean()) < 0.01  # coastal cells may flip
-    assert (np.isnan(sst) == ref).mean() > 0.98
+    assert not (np.isnan(sst) & ~ref).any()  # every sea cell of the sample has a value (WB2's rule) …
+    assert np.isnan(sst).mean() > 0.25  # … and land stays masked
     assert np.nanmin(sst) > 250 and np.nanmax(sst) < 320
 
 
