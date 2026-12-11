@@ -12,6 +12,11 @@ DATA_DIR = Path(os.environ.get("FC_DATA_DIR", PROJECT_ROOT / "data"))
 RAW_DIR = Path(os.environ.get("FC_RAW_DIR", DATA_DIR / "raw"))
 SMHI_DIR = RAW_DIR / "smhi"
 MEPS_DIR = RAW_DIR / "meps"
+# Override with FC_MODELS_DIR when the runs are mounted elsewhere (the hourly predictor reads them from the training volume).
+MODELS_DIR = Path(os.environ.get("FC_MODELS_DIR", DATA_DIR / "models"))
+# Issued forecasts and their observations (#13); FC_PREDICTIONS_DIR points at the predictions volume on Modal.
+PREDICTIONS_DIR = Path(os.environ.get("FC_PREDICTIONS_DIR", DATA_DIR / "predictions"))
+DICT_NAME = "forecast-correction-dashboard"  # Modal Dict the predictor writes and the dashboard reads
 
 # files whose uncommitted changes change what a run does (data/ outputs are tracked too, but are results)
 CODE_PATHS = ("src", "pyproject.toml", "uv.lock")

@@ -11,7 +11,8 @@ cannot download weather or run a model.
 
 import modal
 
-from forecast_correction.dashboard import DICT_NAME, create_app
+from forecast_correction.config import DICT_NAME
+from forecast_correction.dashboard import create_app
 
 app = modal.App("forecast-correction-web")
 dashboard = modal.Dict.from_name(DICT_NAME, create_if_missing=True)
