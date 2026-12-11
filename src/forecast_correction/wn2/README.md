@@ -241,7 +241,15 @@ uv run modal run --detach -m forecast_correction.modal_train::train_gpu --args \
 uv run modal run --detach -m forecast_correction.modal_train::train_gpu --args \
     "predict /data/models/wn2_transformer/pca16_s0 --split test --months 2025-10:2026-11"
 uv run modal run -m forecast_correction.modal_train::wn2_report     # → /wn2/head/report.{md,json} on the Volume
+uv run modal run -m forecast_correction.modal_train::wn2_dashboard  # → the dashboard cache ("wn2", "wn2:station:<id>")
 ```
+
+**On the dashboard.** The station page has a section "WeatherNext 2 extension (offline evaluation)" after "How the
+forecasts did": the validation/test scores of the Transformer and every WN2 run, the latents' effect per seed, and
+test-year MAE per horizon (raw MEPS, the Transformer, the WN2 head with 16 PCs) for the selected station and for all
+stations. It is an evaluation, not a live forecast: `wn2/dashboard_entries.py` builds the entries once from the
+stored test predictions and `modal_train::wn2_dashboard` writes them to the dashboard Dict (the hourly predictor's
+`Dict.update` leaves them alone). Without the entries the page shows no section.
 
 **Protocol.** Plan §6 splits: train → 2023-11-22, early stopping and every choice on the validation year; the test
 year (2025-11-23 → 2026-11-22) is reported, never used to choose. Each variant is paired with a control of the same

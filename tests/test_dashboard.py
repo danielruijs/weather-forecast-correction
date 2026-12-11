@@ -49,6 +49,23 @@ def test_dashboard():
     assert client({}, ISSUED).get("/api/performance").json() is None
 
 
+def test_wn2_endpoints():
+    """The WN2 extension's evaluation is served as cached; absent → null / 404, so the page hides the section."""
+    wn2 = {"about": "offline", "splits": {"val": "v", "test": "t"}, "head": "wn2_pca16_s0", "head_label": "WN2 head",
+           "models": [{"key": "transformer", "label": "T", "val_score": 0.2468, "test_score": 0.2451, "shown": True}],
+           "effect": {}, "test_by_horizon": [], "stations": 142, "generated_at": "2026-12-11T00:00:00Z"}
+    st = {"station_id": "98230", "test_by_horizon": [{"horizon_h": 1, "temperature_c": {"n": 10, "raw": 1.2, "transformer": 0.6, "wn2": 0.59},
+                                                      "precipitation_mm_h": None}]}
+    c = client({"wn2": wn2, "wn2:station:98230": st, "station:98230": STATION}, ISSUED)
+    assert c.get("/api/wn2").json() == wn2
+    assert c.get("/api/wn2/stations/98230").json() == st
+    assert c.get("/api/wn2/stations/1").status_code == 404
+    assert c.get("/api/stations/98230").json()["station_id"] == "98230"  # the live entry is untouched
+    assert client({}, ISSUED).get("/api/wn2").json() is None
+    page = c.get("/").text
+    assert "wn2Section" in page and "api/wn2" in page
+
+
 
 def test_dashboard_loads_no_data_or_model_code():
     """The web image has FastAPI only; the app must not need the data download or model code (this process

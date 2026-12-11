@@ -116,3 +116,21 @@ def wn2_report() -> str:
     finally:
         training.commit()
     return (Path(DATA) / "wn2" / "head" / "report.md").read_text() if r else ""
+
+
+# WN2 head (#17): its offline evaluation into the dashboard cache ("wn2", "wn2:station:<id>"; contract in dashboard.py).
+# The hourly predictor writes with Dict.update, so these keys stay. Run after wn2_report.
+@app.function(image=image, volumes=volumes, cpu=4, memory=32 * 1024, timeout=60 * 60)
+def wn2_dashboard() -> dict:
+    import json
+    from pathlib import Path
+
+    from forecast_correction.config import DICT_NAME
+    from forecast_correction.wn2.dashboard_entries import build_entries
+
+    head = Path(DATA) / "wn2" / "head"
+    entries = build_entries(Path(DATA) / "models", json.loads((head / "report.json").read_text()))
+    (head / "dashboard.json").write_text(json.dumps(entries, indent=2, allow_nan=False))
+    training.commit()
+    modal.Dict.from_name(DICT_NAME, create_if_missing=True).update(entries)
+    return {"keys": len(entries), "models": [m["key"] for m in entries["wn2"]["models"]], "stations": entries["wn2"]["stations"]}
