@@ -27,6 +27,8 @@ build-backend = "uv_build"
 
 [dependency-groups]
 dev = [
+    "fastapi>=0.165.2",
+    "httpx>=0.29.0",
     "pytest>=9.2.0",
 ]
 
