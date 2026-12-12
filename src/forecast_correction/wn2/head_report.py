@@ -49,8 +49,8 @@ def effect(scores: dict[str, float], pairs=PAIRS) -> dict:
             "seed_spread_control": abs(scores[pairs[0][1]] - scores[pairs[1][1]])}
 
 
-def report(out_dir: Path, models_dir: Path = MODELS_DIR, with_pca: bool = True) -> dict:
-    runs = {**CORE, **WN2, **(PCA if with_pca else {})}
+def report(out_dir: Path, models_dir: Path = MODELS_DIR) -> dict:
+    runs = {**CORE, **WN2, **PCA}
     out: dict = {"runs": runs}
     for split in ("val", "test"):
         rows = _rows(runs, split, models_dir)
@@ -60,7 +60,7 @@ def report(out_dir: Path, models_dir: Path = MODELS_DIR, with_pca: bool = True) 
         out[split] = {
             "ranking": rank.select("model", "score", "n").to_dicts(),
             "effect_of_latents": effect(scores),
-            **({"effect_of_pca16_latents": effect(scores, PCA_PAIRS)} if with_pca else {}),
+            "effect_of_pca16_latents": effect(scores, PCA_PAIRS),
             "per_output": m.select("model", "variable", "horizon_h", "n", "mae", "mae_raw", "skill", "skill_rmse").to_dicts(),
         }
     out_dir.mkdir(parents=True, exist_ok=True)

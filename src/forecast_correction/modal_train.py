@@ -109,13 +109,14 @@ def train_gpu(args: str) -> None:
 def wn2_report() -> str:
     from pathlib import Path
 
+    from forecast_correction.wn2 import HEAD_DIR
     from forecast_correction.wn2.head_report import report
 
     try:
-        r = report(Path(DATA) / "wn2" / "head")
+        r = report(Path(DATA) / HEAD_DIR)
     finally:
         training.commit()
-    return (Path(DATA) / "wn2" / "head" / "report.md").read_text() if r else ""
+    return (Path(DATA) / HEAD_DIR / "report.md").read_text() if r else ""
 
 
 # WN2 head (#17): its offline evaluation into the dashboard cache ("wn2", "wn2:station:<id>"; contract in dashboard.py).
@@ -126,9 +127,10 @@ def wn2_dashboard() -> dict:
     from pathlib import Path
 
     from forecast_correction.config import DICT_NAME
+    from forecast_correction.wn2 import HEAD_DIR
     from forecast_correction.wn2.dashboard_entries import build_entries
 
-    head = Path(DATA) / "wn2" / "head"
+    head = Path(DATA) / HEAD_DIR
     entries = build_entries(Path(DATA) / "models", json.loads((head / "report.json").read_text()))
     (head / "dashboard.json").write_text(json.dumps(entries, indent=2, allow_nan=False))
     training.commit()

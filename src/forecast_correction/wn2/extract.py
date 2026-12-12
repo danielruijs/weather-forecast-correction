@@ -25,14 +25,11 @@ from pathlib import Path
 
 import numpy as np
 
-from forecast_correction.wn2 import ARCO, DEFAULT_SPLIT, WB2_1DEG, WB2_END, grid
+from forecast_correction.wn2 import ARCO, DEFAULT_SPLIT, K_NODES, REGION, STEP, WB2_1DEG, WB2_END, atomic_write, grid
 
-STEP = timedelta(hours=6)
 # snapshots from a day before the first training month (an issue time uses a snapshot from up to ~15 h
 # earlier) to the end of the test year
 SPAN = (datetime(2016, 10, 31, tzinfo=UTC), datetime(2026, 11, 22, 18, tzinfo=UTC))
-REGION = (53.0, 71.0, 8.0, 27.0)  # lat/lon box around Sweden, with margin
-K_NODES = 3
 SEED = 0
 FORMAT = 1  # bump when the file layout changes
 
@@ -73,12 +70,6 @@ def region_nodes(node_lat, node_lon, station_node_index, box=REGION) -> np.ndarr
     lon360 = np.asarray(node_lon) % 360
     inside = np.where((node_lat >= box[0]) & (node_lat <= box[1]) & (lon360 >= box[2]) & (lon360 <= box[3]))[0]
     return np.union1d(inside, np.asarray(station_node_index).ravel())
-
-
-def _atomic_write(path: Path, write: Callable[[Path], None]) -> None:
-    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-    write(tmp)
-    os.replace(tmp, path)
 
 
 def extract_snapshots(snaps: list[datetime], stations: list[dict], mini, readers: dict, *,
@@ -152,27 +143,36 @@ def extract_month(month: str, stations: list[dict], out_dir: Path, mini, *, forc
         with p.open("wb") as fh:
             np.savez(fh, **res)
 
-    _atomic_write(path, save)
-    _atomic_write(info_path, lambda p: p.write_text(json.dumps(info, indent=2)))
+    atomic_write(path, save)
+    atomic_write(info_path, lambda p: p.write_text(json.dumps(info, indent=2)))
     return {"month": month, "skipped": False, **info}
 
 
-def load(out_dir: Path, months_: list[str] | None = None) -> dict:
-    """Concatenate monthly files (in time order): times, source, station and region latents; the
-    station/node arrays from the first file (identical in every file, checked)."""
-    files = sorted(out_dir.glob("*.npz")) if months_ is None else [out_dir / f"{m}.npz" for m in months_]
-    parts = [dict(np.load(f)) for f in files]
-    if not parts:
+# arrays the same in every monthly file (checked where it matters) and arrays per snapshot time
+PER_FILE = ("station_id", "node_index", "node_weight", "node_km", "region_node_index", "region_node_lat", "region_node_lon")
+PER_TIME = ("times", "source", "station_latents", "region_latents")
+MUST_MATCH = ("station_id", "node_index", "region_node_index")
+
+
+def load(out_dir: Path, month_names: list[str] | None = None, keys: tuple[str, ...] = PER_FILE + PER_TIME) -> dict:
+    """``keys`` of the monthly files (all of them by default), concatenated in time order: the per-file arrays from the
+    first file (stations and nodes must match in every file), the per-time arrays joined. Raises if a file is
+    missing, stations or nodes differ, or times are not strictly increasing."""
+    files = sorted(out_dir.glob("*.npz")) if month_names is None else [out_dir / f"{m}.npz" for m in month_names]
+    if not files:
         raise FileNotFoundError(f"no latent files in {out_dir}")
-    first = parts[0]
-    for p, f in zip(parts[1:], files[1:]):
-        for k in ("station_id", "node_index", "region_node_index"):
-            if not np.array_equal(p[k], first[k]):
-                raise ValueError(f"{f.name}: {k} differs from {files[0].name}")
-    out = {k: first[k] for k in ("station_id", "node_index", "node_weight", "node_km", "region_node_index",
-                                 "region_node_lat", "region_node_lon")}
-    for k in ("times", "source", "station_latents", "region_latents"):
-        out[k] = np.concatenate([p[k] for p in parts])
-    if np.any(np.diff(out["times"]) <= np.timedelta64(0)):
+    out: dict = {}
+    joined: dict[str, list] = {k: [] for k in keys if k in PER_TIME}
+    for f in files:
+        with np.load(f) as z:
+            for k in keys:
+                if k in joined:
+                    joined[k].append(z[k])
+                elif k not in out:
+                    out[k] = z[k]
+                elif k in MUST_MATCH and not np.array_equal(z[k], out[k]):
+                    raise ValueError(f"{f.name}: {k} differs from {files[0].name}")
+    out.update({k: np.concatenate(v) for k, v in joined.items()})
+    if "times" in out and np.any(np.diff(out["times"].astype("datetime64[ns]").astype(np.int64)) <= 0):
         raise ValueError("latent times are not strictly increasing across files")
     return out

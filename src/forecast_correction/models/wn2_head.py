@@ -24,7 +24,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 import numpy as np
 
@@ -33,8 +33,15 @@ from forecast_correction.features.builder import Features
 from forecast_correction.models.sequence import SequenceConfig, SequenceModel
 
 SNAPSHOT_NS = 6 * 3600 * 10**9
+
+
+class LatentTable(NamedTuple):
+    times: np.ndarray  # (T,) int64 ns, strictly increasing
+    station_id: np.ndarray  # (S,)
+    latents: np.ndarray  # (T, S, d) float16
+
 MIN_DELAY_H = 9  # ERA5's 12-hour assimilation windows reach s + 9 h for the 00Z and 12Z analyses
-_TABLES: dict[str, tuple[np.ndarray, np.ndarray, np.ndarray]] = {}  # path → (times ns, station ids, latents f16)
+_TABLES: dict[str, LatentTable] = {}  # per resolved path
 
 
 def default_latents_dir() -> Path:
@@ -43,27 +50,14 @@ def default_latents_dir() -> Path:
     return DATA_DIR / "wn2" / "latents" / version_name()
 
 
-def load_station_latents(path: Path) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """``(times (T,) int64 ns, station_id (S,), latents (T, S, d) float16)`` from the monthly files, cached per path.
-    Only the station arrays are read. Raises if files disagree on stations or overlap in time."""
+def load_station_latents(path: Path) -> LatentTable:
+    """The station latents of the monthly files (``wn2.extract.load``, station arrays only), cached per path."""
+    from forecast_correction.wn2.extract import load
+
     key = str(Path(path).resolve())
     if key not in _TABLES:
-        files = sorted(Path(path).glob("*.npz"))
-        if not files:
-            raise FileNotFoundError(f"no latent files in {path}")
-        times, lats, ids = [], [], None
-        for f in files:
-            with np.load(f) as z:
-                if ids is None:
-                    ids = z["station_id"]
-                elif not np.array_equal(z["station_id"], ids):
-                    raise ValueError(f"{f.name}: stations differ from {files[0].name}")
-                times.append(z["times"].astype("datetime64[ns]").astype(np.int64))
-                lats.append(z["station_latents"])
-        t = np.concatenate(times)
-        if np.any(np.diff(t) <= 0):
-            raise ValueError(f"{path}: latent times are not strictly increasing")
-        _TABLES[key] = (t, ids, np.concatenate(lats))
+        z = load(Path(path), keys=("times", "station_id", "station_latents"))
+        _TABLES[key] = LatentTable(z["times"].astype("datetime64[ns]").astype(np.int64), z["station_id"], z["station_latents"])
     return _TABLES[key]
 
 
@@ -102,11 +96,11 @@ class WN2TransformerModel(SequenceModel):
     def _path(self) -> Path:
         return Path(self.config.latents_dir) if self.config.latents_dir else default_latents_dir()
 
-    def _table(self):
+    def _table(self) -> LatentTable:
         return load_station_latents(self._path())
 
     def _rows_and_coverage(self, f: Features) -> tuple[np.ndarray, float]:
-        times, ids, lat = self._table()
+        times, ids, lat = self._table()  # LatentTable
         n_t, n_s = lat.shape[:2]
         issue = f.table["issue_time"].dt.epoch("ns").to_numpy()
         snap = snapshot_for(issue, self.config.latent_delay_h)
@@ -123,7 +117,7 @@ class WN2TransformerModel(SequenceModel):
     def _n_extra(self) -> int:
         if not self.config.use_latents:
             return 0
-        return (self.config.latent_pcs or self._table()[2].shape[-1]) + 1  # + the present flag
+        return (self.config.latent_pcs or self._table().latents.shape[-1]) + 1  # + the present flag
 
     def _extra_hidden(self) -> int:
         return self.config.latent_hidden
@@ -132,7 +126,7 @@ class WN2TransformerModel(SequenceModel):
         if not self.config.use_latents:
             return
         rows, _ = self._rows_and_coverage(train)
-        lat = self._table()[2]
+        lat = self._table().latents
         flat = lat.reshape(-1, lat.shape[-1])
         used = np.unique(rows[rows < len(flat)])
         if not len(used):
@@ -158,7 +152,7 @@ class WN2TransformerModel(SequenceModel):
 
         key = str(device)
         if self._device_table is None or self._device_table[0] != key:
-            lat = self._table()[2]
+            lat = self._table().latents
             flat = lat.reshape(-1, lat.shape[-1])
             mean, std = np.asarray(self.latent_mean, np.float32), np.asarray(self.latent_std, np.float32)
             proj = None if self.latent_pca is None else np.asarray(self.latent_pca, np.float32).T  # (d, k)

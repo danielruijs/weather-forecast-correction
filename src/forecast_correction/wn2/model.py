@@ -16,7 +16,6 @@ array out of a scan would fail. FGN conditions on a 32-number noise vector per f
 import contextlib
 import dataclasses
 import io
-import os
 import time
 import urllib.request
 from pathlib import Path
@@ -28,7 +27,7 @@ import xarray as xr
 from weathernext.utils import checkpoint, data_modalities, data_utils, fiddle_config_io
 from weathernext.weathernext2 import architecture, fgn
 
-from forecast_correction.wn2 import DEFAULT_SPLIT
+from forecast_correction.wn2 import DEFAULT_SPLIT, atomic_write
 
 CONFIG_NAME = "weathernext2/configs/WeatherNextCyclones_Mini"
 WEIGHTS_URL = "https://storage.googleapis.com/dm_graphcast/weathernext2/params/WeatherNextCyclones_Mini_%3C{split}.npz"
@@ -60,11 +59,9 @@ class Output:
 
 class Mini:
     def __init__(self, split: str = DEFAULT_SPLIT, cache_dir: Path | None = None, seed: int = 0):
-        start = time.perf_counter()
         self.split = split
         self.config = fiddle_config_io.get_fiddle_config_by_name(CONFIG_NAME)
         self.weights_bytes, self.params = self._load_params(split, cache_dir)
-        self.load_seconds = time.perf_counter() - start
 
         kwargs = self.config.predictor_kwargs["noisy_function_kwargs"]
         # splash attention is a TPU (Pallas) kernel; on GPU and CPU use the demo's block-diagonal attention
@@ -100,9 +97,7 @@ class Mini:
                 blob = r.read()
             if path:  # atomically: up to 20 containers share this cache, and a half-written file would stick
                 path.parent.mkdir(parents=True, exist_ok=True)
-                tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-                tmp.write_bytes(blob)
-                os.replace(tmp, path)
+                atomic_write(path, lambda p: p.write_bytes(blob))
         return len(blob), checkpoint.load(io.BytesIO(blob), fgn.CheckPoint).params
 
     def _mesh_nodes(self) -> tuple[np.ndarray, np.ndarray]:

@@ -26,14 +26,15 @@ from forecast_correction.models.predictions import metrics
 HEAD = ("wn2_pca16_s0", "wn2_transformer/pca16_s0")  # the WN2 head shown: 16 PCs, best of the WN2 runs on validation
 BASE = ("transformer", "transformer/v1")
 VAR_KEYS = {"t2m": "temperature_c", "precip": "precipitation_mm_h"}
-LABELS = {"transformer": "Transformer (selected model)", "wn2_ctrl_s0": "Transformer, retrained (control, seed 0)",
+LABELS = {"transformer": "Transformer, #12 winner (same cutoff)", "wn2_ctrl_s0": "Transformer, retrained (control, seed 0)",
           "wn2_ctrl_s1": "Transformer, retrained (control, seed 1)", "wn2_head_s0": "WN2 head, all 512 latents (seed 0)",
           "wn2_head_s1": "WN2 head, all 512 latents (seed 1)", "wn2_pca16_s0": "WN2 head, 16 principal components (seed 0)",
           "wn2_pca16_s1": "WN2 head, 16 principal components (seed 1)"}
 ABOUT = ("Offline evaluation, not a live forecast. The WN2 head is the selected Transformer with one extra input: the "
          "station's representation from Google DeepMind's frozen WeatherNext 2 model (WeatherNextCyclones Mini), run on "
-         "ERA5 reanalysis 9 hours or more before the issue time. Trained up to 2023-11-22 and chosen on the validation "
-         "year like every model; the test year is reported only. Going live would need the representation from "
+         "ERA5 reanalysis 9 hours or more before the issue time. Every run here is trained up to 2023-11-22 and judged on "
+         "the validation year; the test year is reported only. The published forecast model is the winning Transformer "
+         "refit on more data, so its own test-year scores differ. Going live would need the representation from "
          "ECMWF's real-time analysis, which is not built yet.")
 SPLITS = {"val": "2023-11-23 – 2024-11-22", "test": "2025-11-23 – 2026-11-22"}
 

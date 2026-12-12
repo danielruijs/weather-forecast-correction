@@ -251,7 +251,7 @@ const deg = v => minus(String(Math.round(v) || 0)) + "°";
 const ANCHORS = ["Abisko", "Gällivare", "Luleå", "Lycksele", "Storlien", "Sveg", "Mora", "Gävle", "Uppsala", "Stockholm", "Norrköping", "Göteborg", "Visby", "Växjö", "Malmö"];
 let ANCHOR = {};  // station_id -> short city name for the tags that carry a name
 let STATIONS = [], ALL = null, CUR = null, SEL = null, H = 1, VAR = "temperature_c", map = null;
-let WN2 = null, WN2ST = null;  // the WeatherNext 2 extension's offline evaluation (null: not in the cache) and this station's part
+let WN2 = null, WN2_STATION = null;  // the WeatherNext 2 extension's offline evaluation (null: not in the cache) and this station's part
 const markers = {};
 const sel = document.getElementById("station"), out = document.getElementById("out");
 
@@ -364,7 +364,7 @@ function wn2Section(k) {  // the WeatherNext 2 extension: an offline evaluation,
   if (WN2.effect && (WN2.effect.pca16 || WN2.effect.all_512)) h += '<h4>Effect of the latents (head − control, per seed)</h4><div class="wide"><table><tr><th>Latents</th><th>Validation</th><th>Test year</th></tr>' +
     [["pca16", "16 principal components"], ["all_512", "All 512"]].filter(([x]) => WN2.effect[x]).map(([x, l]) =>
       "<tr><td>" + l + "</td><td>" + eff(WN2.effect[x], "val") + "</td><td>" + eff(WN2.effect[x], "test") + "</td></tr>").join("") + "</table></div>";
-  h += "<h4>Test-year average error, this station, " + v.unit + "</h4>" + (WN2ST ? wn2Table(WN2ST.test_by_horizon, k) : '<p class="pending">No WN2 evaluation for this station.</p>');
+  h += "<h4>Test-year average error, this station, " + v.unit + "</h4>" + (WN2_STATION ? wn2Table(WN2_STATION.test_by_horizon, k) : '<p class="pending">No WN2 evaluation for this station.</p>');
   h += "<h4>Test-year average error, all stations" + (WN2.stations ? " (" + WN2.stations + ")" : "") + ", " + v.unit + "</h4>" + wn2Table(WN2.test_by_horizon, k);
   return h + '<p class="note">WN2 head shown: ' + esc(WN2.head_label) + ". Hover a row for the number of hours scored.</p>";
 }
@@ -426,7 +426,7 @@ async function show(id) {
     WN2 ? fetch("api/wn2/stations/" + encodeURIComponent(id)).catch(() => null) : null]);
   const cur = r.ok ? await r.json() : null, wst = w && w.ok ? await w.json() : null;
   if (SEL !== id) return;  // another station was chosen while this one loaded: don't show the old one
-  CUR = cur; WN2ST = wst;
+  CUR = cur; WN2_STATION = wst;
   if (CUR) paint(); else out.innerHTML = '<div class="banner missing">No forecast issued yet for this station.</div>' + wn2Section(VAR);
   if (map) { paintMap(); const m = markers[id]; if (m && !map.getBounds().contains(m.getLatLng())) map.panTo(m.getLatLng()); }
 }

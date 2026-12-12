@@ -17,14 +17,10 @@ from pathlib import Path
 
 import numpy as np
 
-from forecast_correction.wn2 import ARCO, DEFAULT_SPLIT, HRES_END, HRES_T0, WB2_1DEG, WB2_END, grid
-
-STEP = timedelta(hours=6)
+from forecast_correction.wn2 import ARCO, DEFAULT_SPLIT, HRES_END, HRES_T0, K_NODES, STEP, WB2_1DEG, WB2_END, grid
 # every 6-hourly snapshot from the first training month to the end of the test year, plus the t − 6 h input
 FULL_RUN = (datetime(2016, 11, 1, tzinfo=UTC) - STEP, datetime(2026, 11, 22, 18, tzinfo=UTC))
-SWEDEN = (53.0, 71.0, 8.0, 27.0)  # lat/lon box (with margin) whose mesh nodes are kept too
 CHECKS = (("2m_temperature", None), ("mean_sea_level_pressure", None), ("geopotential", 500), ("temperature", 850))
-K_NODES = 3
 SST_LAG = timedelta(days=6)  # live, the newest ERA5T SST is ~6 days old
 
 # go / no-go thresholds (README.md, fixed before the first run)
@@ -140,6 +136,7 @@ def run(issue: datetime, stations: list[dict], out_dir: Path, *, split: str = DE
     import jax
 
     from forecast_correction.wn2 import era5, model
+    from forecast_correction.wn2.extract import region_nodes
 
     t = issue if issue.tzinfo else issue.replace(tzinfo=UTC)
     if t.hour % 6 or t.minute or t.second:
@@ -186,8 +183,7 @@ def run(issue: datetime, stations: list[dict], out_dir: Path, *, split: str = DE
         # 4. station latents: k nearest nodes, inverse-distance weighted; plus every node in the Sweden box
         ids = np.array([s["station_id"] for s in stations])
         idx, w, dist = grid.nearest_nodes(m.node_lat, m.node_lon, [s["lat"] for s in stations], [s["lon"] for s in stations], k=K_NODES)
-        lon360 = m.node_lon % 360
-        box = np.where((m.node_lat >= SWEDEN[0]) & (m.node_lat <= SWEDEN[1]) & (lon360 >= SWEDEN[2]) & (lon360 <= SWEDEN[3]))[0]
+        box = region_nodes(m.node_lat, m.node_lon, idx)  # the Sweden box, plus any station node outside it
         ours = grid.combine(second.latents, idx, w)
         report["stations"] = {"n": len(ids), "k": K_NODES, "region_nodes": len(box),
                               "nearest_node_km": {"median": float(np.median(dist[:, 0])), "max": float(dist[:, 0].max())}}

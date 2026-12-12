@@ -118,9 +118,11 @@ def test_downloaded_weights_are_cached_atomically(tmp_path, monkeypatch):
 
     blob = (fakes.CACHE / "WeatherNextCyclones_Mini_2023.npz").read_bytes()
     monkeypatch.setattr(model.urllib.request, "urlopen", lambda *a, **k: io.BytesIO(blob))
+    import forecast_correction.wn2 as wn2
+
     replaced = []
-    real = model.os.replace
-    monkeypatch.setattr(model.os, "replace", lambda a, b: replaced.append((Path(a).name, Path(b).name)) or real(a, b))
+    real = wn2.os.replace
+    monkeypatch.setattr(wn2.os, "replace", lambda a, b: replaced.append((Path(a).name, Path(b).name)) or real(a, b))
     size, params = model.Mini._load_params("2023", tmp_path)
     assert size == len(blob) and params
     assert replaced and replaced[0][1] == "WeatherNextCyclones_Mini_2023.npz" and replaced[0][0].endswith(".tmp")

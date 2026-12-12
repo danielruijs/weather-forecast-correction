@@ -237,7 +237,7 @@ Checked on the downloaded files:
 
 `models/wn2_head.py`, model `wn2_transformer`: the selected Transformer (#10, `transformer/v1`'s config) with a third
 branch for the station's WN2 latent, joined before the final MLP. Everything else is the Transformer's: features,
-loss, early stopping on validation, refit. Issue time `t` gets the newest snapshot with `s + 9 h ≤ t` (the live HRES
+loss, early stopping on validation (it could be refit like any model, `refit_config`, but no refit was run). Issue time `t` gets the newest snapshot with `s + 9 h ≤ t` (the live HRES
 delay). 9 h is also the smallest delay that keeps ERA5's assimilation window before `t`: ERA5 analyses in 12-hour
 4D-Var windows (09–21 and 21–09 UTC), so the 00Z and 12Z analyses use observations up to `s + 9 h`; the model refuses
 `latent_delay_h < 9`. `use_latents=false` is exactly the Transformer: the control.
@@ -263,9 +263,24 @@ stored test predictions and `modal_train::wn2_dashboard` writes them to the dash
 **Protocol.** Plan §6 splits: train → 2023-11-22, early stopping and every choice on the validation year; the test
 year (2025-11-23 → 2026-11-22) is reported, never used to choose. Each variant is paired with a control of the same
 code, data, splits and seed, so head − control is the latents' effect; two seeds give its noise. The first variant
-(all 512 latents) overfit; exactly one follow-up was fixed before its result: 16 principal components. Nothing is
-calibrated or published (`live.py` serves the newest `published_model.json`), and the core selection of #12 stays
-as it is.
+(all 512 latents) overfit; exactly one follow-up was fixed before its result: 16 principal components. That choice
+followed the training and validation curves, but the first report had already scored the 512-latent runs on the test
+year (−0.0033), so the test year was not unseen when the follow-up was chosen. Nothing is calibrated or published
+(`live.py` serves the newest `published_model.json`), and the core selection of #12 stays as it is.
+
+The comparison is between candidate runs with the same training cutoff (2023-11-22): `transformer/v1` is the run
+that won #12's selection. The published model is a different run, that Transformer refit on train + validation and
+calibrated, so its test-year scores differ from `transformer/v1`'s.
+
+Deviations from #17:
+
+- The 1° checkpoint is `WeatherNextCyclones_Mini`: no other WN2 Mini at 1° exists (same architecture, trained
+  separately).
+- More than a head is trained: the whole Transformer is retrained with the latent branch. The paired controls
+  isolate the latents' effect, which a head on a frozen Transformer would not.
+- The live HRES delay (9 h) is assumed from ECMWF's dissemination schedule, not measured; the point-in-time rule
+  depends on it.
+- The dashboard section and its daily refresh were added on request; #17 asks only for an extension result.
 
 Runs (`/models/wn2_transformer/<id>`, commit `a62f7b8` / `f476334`, L40S, 16–30 min each):
 

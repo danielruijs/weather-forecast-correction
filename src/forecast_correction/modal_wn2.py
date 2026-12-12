@@ -25,13 +25,23 @@ from pathlib import Path
 import modal
 
 from forecast_correction.config import git_commit
-from forecast_correction.wn2 import DEFAULT_SPLIT
+from forecast_correction.wn2 import DEFAULT_SPLIT, HEAD_DIR
 
 DATA = "/data"  # training Volume
 WEATHERNEXT = "git+https://github.com/google-deepmind/weathernext.git@v0.3.0"  # commit 89c4b2a
 REQUIREMENTS = Path(__file__).parent / "wn2" / "requirements.txt"
 GPU = "L4"  # 24 GB; DeepMind's README says Mini inference fits a 16 GB P100
+DAY = 24 * 60 * 60
 
+
+
+def _stations() -> list[dict]:
+    """The stations (id, lat, lon) from the local raw data, for the remote functions."""
+    import polars as pl
+
+    from forecast_correction.config import SMHI_DIR
+
+    return pl.read_parquet(SMHI_DIR / "stations.parquet").select("station_id", "lat", "lon").to_dicts()
 
 
 def _code_version() -> str:
@@ -76,11 +86,9 @@ def feasibility(issue: str, stations: list[dict], split: str = DEFAULT_SPLIT, co
 
 @app.local_entrypoint()
 def main(issue: str = "2022-12-01T12:00", split: str = DEFAULT_SPLIT, compare_wb2: bool = True, compare_hres: bool = True) -> None:
-    import polars as pl
+    from forecast_correction.config import DATA_DIR
 
-    from forecast_correction.config import DATA_DIR, SMHI_DIR
-
-    stations = pl.read_parquet(SMHI_DIR / "stations.parquet").select("station_id", "lat", "lon").to_dicts()
+    stations = _stations()
     report = feasibility.remote(issue, stations, split, compare_wb2, compare_hres)
     out = DATA_DIR / "wn2" / "feasibility" / report["run_id"]
     out.mkdir(parents=True, exist_ok=True)
@@ -124,12 +132,10 @@ def spawn_extraction(start: str = "", end: str = "", split: str = DEFAULT_SPLIT,
     """Spawn one call per month on the **deployed** app and collect the results. The calls run on their own:
     if this client stops, they finish anyway, and running this again skips the months already written.
     (``modal run`` + ``starmap`` cancelled long months when the client's map ended, 2026-12-10.)"""
-    import polars as pl
-
-    from forecast_correction.config import DATA_DIR, SMHI_DIR
+    from forecast_correction.config import DATA_DIR
     from forecast_correction.wn2 import extract
 
-    stations = pl.read_parquet(SMHI_DIR / "stations.parquet").select("station_id", "lat", "lon").to_dicts()
+    stations = _stations()
     todo = [m for m in extract.months() if (not start or m >= start) and (not end or m <= end)]
     if not todo:
         raise SystemExit(f"no months between {start or 'the start'} and {end or 'the end'} in {extract.months()[0]} … {extract.months()[-1]}")
@@ -157,19 +163,6 @@ def spawn_extraction(start: str = "", end: str = "", split: str = DEFAULT_SPLIT,
     print(f"skipped (already done): {len(done) - len(new)}; failed: {len(failed)} {sorted(failed)} → {out / 'manifest.json'}")
 
 
-DAY = 24 * 60 * 60
-
-if __name__ == "__main__":
-    import argparse
-
-    ap = argparse.ArgumentParser(description="spawn the latent extraction on the deployed app (modal deploy first)")
-    ap.add_argument("--start", default="")
-    ap.add_argument("--end", default="")
-    ap.add_argument("--split", default=DEFAULT_SPLIT)
-    ap.add_argument("--force", action="store_true")
-    a = ap.parse_args()
-    spawn_extraction(a.start, a.end, a.split, a.force)
-
 
 # Modal Dict entries expire after 7 days without reads or writes, and the hourly predictor rewrites only its own keys:
 # rewrite the WN2 entries daily from the copy wn2_dashboard saved. No GPU, no JAX: a slim image.
@@ -181,7 +174,18 @@ def refresh_dashboard() -> int:
     from forecast_correction.config import DICT_NAME
     from forecast_correction.wn2.dashboard_refresh import refresh
 
-    n = refresh(Path(DATA) / "wn2" / "head" / "dashboard.json", modal.Dict.from_name(DICT_NAME, create_if_missing=True))
+    n = refresh(Path(DATA) / HEAD_DIR / "dashboard.json", modal.Dict.from_name(DICT_NAME, create_if_missing=True))
     print(f"rewrote {n} WN2 dashboard entries")
     return n
 
+
+if __name__ == "__main__":
+    import argparse
+
+    ap = argparse.ArgumentParser(description="spawn the latent extraction on the deployed app (modal deploy first)")
+    ap.add_argument("--start", default="")
+    ap.add_argument("--end", default="")
+    ap.add_argument("--split", default=DEFAULT_SPLIT)
+    ap.add_argument("--force", action="store_true")
+    a = ap.parse_args()
+    spawn_extraction(a.start, a.end, a.split, a.force)

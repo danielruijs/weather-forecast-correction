@@ -242,12 +242,12 @@ class SequenceModel(Model):
         X_seq, X_head = _encode(train.seq, head, self.norm)
         Y = self._targets(train)
         self._prepare_extra(train)
-        E = self._extra_rows(train)
+        extra_rows = self._extra_rows(train)
         has_val = val is not None and val.table.height > 0 and not np.isnan(self._targets(val)).all()
         if has_val:
             V_seq, V_head = self._inputs(val)
             VY = self._targets(val)
-            VE = self._extra_rows(val)
+            val_extra_rows = self._extra_rows(val)
 
         self.net = self._net(X_seq.shape[-1], X_head.shape[-1]).to(device)
         opt = torch.optim.AdamW(self.net.parameters(), lr=cfg.lr, weight_decay=cfg.weight_decay)
@@ -270,7 +270,7 @@ class SequenceModel(Model):
             total, count = 0.0, 0
             for i in range(0, len(order), cfg.batch_size):
                 b = order[i : i + cfg.batch_size]
-                loss, n = self._loss(X_seq[b], X_head[b], Y[b], device, None if E is None else E[b])
+                loss, n = self._loss(X_seq[b], X_head[b], Y[b], device, None if extra_rows is None else extra_rows[b])
                 if n == 0:
                     continue
                 opt.zero_grad()
@@ -281,7 +281,7 @@ class SequenceModel(Model):
                 count += n
             row = {"epoch": epoch, "lr": lr, "train_loss": total / max(count, 1)}
             if has_val:
-                row["val_loss"] = self._evaluate(V_seq, V_head, VY, device, VE)
+                row["val_loss"] = self._evaluate(V_seq, V_head, VY, device, val_extra_rows)
                 sched.step(row["val_loss"])
                 if row["val_loss"] < best[0]:
                     best = (row["val_loss"], epoch, {k: v.detach().cpu().clone() for k, v in self.net.state_dict().items()})
@@ -312,8 +312,8 @@ class SequenceModel(Model):
         target = torch.from_numpy(y).to(device)
         known = ~torch.isnan(target)
         n = int(known.sum())
-        x = None if extra is None else self._extra_batch(extra, device)
-        pred = self.net(torch.from_numpy(seq).to(device), torch.from_numpy(head).to(device), x)
+        extra_input = None if extra is None else self._extra_batch(extra, device)
+        pred = self.net(torch.from_numpy(seq).to(device), torch.from_numpy(head).to(device), extra_input)
         diff = torch.where(known, pred - torch.nan_to_num(target), torch.zeros_like(pred))
         return (diff**2).sum() / max(n, 1), n
 
@@ -341,8 +341,8 @@ class SequenceModel(Model):
         with torch.no_grad():
             for i in range(0, len(seq), 4 * self.config.batch_size):
                 s = slice(i, i + 4 * self.config.batch_size)
-                x = None if extra is None else self._extra_batch(extra[s], device)
-                out.append(self.net(torch.from_numpy(seq[s]).to(device), torch.from_numpy(head[s]).to(device), x).cpu().numpy())
+                extra_input = None if extra is None else self._extra_batch(extra[s], device)
+                out.append(self.net(torch.from_numpy(seq[s]).to(device), torch.from_numpy(head[s]).to(device), extra_input).cpu().numpy())
         self.net.to("cpu")
         z = np.concatenate(out) if out else np.zeros((0, len(LABELS)), np.float32)
         return (z * np.asarray(self.norm.y_std, np.float32) + np.asarray(self.norm.y_mean, np.float32)).astype(np.float32)

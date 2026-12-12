@@ -150,7 +150,7 @@ def test_inconsistent_latent_files_are_refused(tmp_path):
     write_latents(tmp_path / "a", [1000, 1001], snapshots(last=START + timedelta(days=40)))
     bad = np.load(tmp_path / "a" / "2025-04.npz")
     np.savez(tmp_path / "a" / "2025-04.npz", times=bad["times"], station_id=np.array([1000, 1002]), station_latents=bad["station_latents"])
-    with pytest.raises(ValueError, match="stations differ"):
+    with pytest.raises(ValueError, match="station_id differs"):
         wn2_head.load_station_latents(tmp_path / "a")
     write_latents(tmp_path / "b", [1000], snapshots())
     (tmp_path / "b" / "2025-02.npz").write_bytes((tmp_path / "b" / "2025-03.npz").read_bytes())  # overlapping copy
