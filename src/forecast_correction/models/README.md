@@ -124,7 +124,7 @@ of the new year, run, warm start) before any predicts the test year; each is the
 year (`predictions_test.parquet` in its run, `data/models/<winner>/yearly-<stamp>-<cutoff>/`). The test
 metrics of every checkpoint go to `yearly_mae.parquet` and the curve to `yearly_updates.png`, next to
 `model_selection.json`; the published model is drawn as a star when `report` has written its test metrics. Only the sequence models' update is implemented (XGBoost's continued boosting
-and TabPFN's growing context are not). Results of the Transformer: [yearly_updates.md](../../../data/models/comparison/20261206T182532Z/yearly_updates.md). On Modal: `train_gpu --args "yearly ... --months 2016-11:2026-11"`.
+and TabPFN's growing context are not). On Modal: `train_gpu --args "yearly ... --months 2016-11:2026-11"`.
 
 Full-data runs go to Modal (`forecast_correction/modal_train.py`): the same commands, run in a
 container, with features and runs on the `forecast-correction-training` Volume:
