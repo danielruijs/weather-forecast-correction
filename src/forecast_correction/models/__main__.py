@@ -7,6 +7,7 @@
     uv run fc-train refit data/models/comparison/<id>/model_selection.json --months 2016-11:2024-11
     uv run fc-train calibrate data/models/<winner>/<refit_id> --months 2024-10:2025-11
     uv run fc-train report data/models/comparison/<id>/model_selection.json data/models/<winner>/<refit_id>
+    uv run fc-train yearly data/models/comparison/<id>/model_selection.json --months 2016-11:2026-11
     uv run fc-train tabpfn-bench --months 2025-03:2025-06 --station 98230 --label err_t2m_1h
     uv run fc-train tabpfn-download        # once: license + weights to data/pretrained/tabpfn/
     uv run fc-train models
@@ -20,6 +21,8 @@ import logging
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+
+import polars as pl
 
 from forecast_correction.features.builder import LABELS
 from forecast_correction.models.base import REGISTRY, model_class
@@ -40,6 +43,7 @@ from forecast_correction.models.runner import (
     fit_run,
     predict_run,
     refit_winner,
+    yearly_updates,
 )
 
 
@@ -120,6 +124,11 @@ def main() -> None:
     p.add_argument("--station", type=int, help="station for the station-week figure (default Stockholm, 98230)")
     p.add_argument("--week", type=lambda s: datetime.strptime(s, "%Y-%m-%d").replace(tzinfo=UTC), help="first day, YYYY-MM-DD")
 
+    p = sub.add_parser("yearly", help="yearly-update checkpoints of the frozen winner, scored on the test year (plan §6)")
+    p.add_argument("selection", type=Path)
+    p.add_argument("--out", type=Path, default=MODELS_DIR)
+    _data_args(p)
+
     p = sub.add_parser("tabpfn-bench", help="time one TabPFN context and estimate the full run")
     p.add_argument("--station", type=int, required=True)
     p.add_argument("--label", choices=LABELS, default=LABELS[0])
@@ -155,9 +164,16 @@ def main() -> None:
         print(report(args.selection, args.final_run, args.models_root, args.out, args.station, args.week))
         return
 
-    f, splits, data_args = _load(args)  # refit and calibrate use the splits of their selection / run
+    f, splits, data_args = _load(args)  # refit, calibrate and yearly use the splits of their selection / run
     if args.cmd == "refit":
         print(refit_winner(args.selection, f, args.out, data_args))
+    elif args.cmd == "yearly":
+        from forecast_correction.models.report import yearly_updates_figure
+
+        path = yearly_updates(args.selection, f, args.out, data_args)
+        mae = pl.read_parquet(path.parent / "yearly_mae.parquet")
+        yearly_updates_figure(mae, path.parent / "yearly_updates.png", json.loads(path.read_text())["model"])
+        print(path)
     elif args.cmd == "calibrate":
         print(calibrate_run(args.run_dir, f, data_args=data_args))
     elif args.cmd == "fit":
