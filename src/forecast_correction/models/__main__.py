@@ -172,7 +172,12 @@ def main() -> None:
 
         path = yearly_updates(args.selection, f, args.out, data_args)
         mae = pl.read_parquet(path.parent / "yearly_mae.parquet")
-        yearly_updates_figure(mae, path.parent / "yearly_updates.png", json.loads(path.read_text())["model"])
+        # the published model's test metrics, when `report` has already written them
+        test_metrics = path.parent / "test_metrics.parquet"
+        published = None
+        if test_metrics.exists():
+            published = pl.read_parquet(test_metrics).filter(pl.col("label").str.ends_with("(refit, published)"))
+        yearly_updates_figure(mae, path.parent / "yearly_updates.png", json.loads(path.read_text())["model"], published)
         print(path)
     elif args.cmd == "calibrate":
         print(calibrate_run(args.run_dir, f, data_args=data_args))

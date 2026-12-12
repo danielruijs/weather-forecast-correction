@@ -143,10 +143,14 @@ def mae_by_horizon(t: pl.DataFrame, path: Path, period: str = "test year") -> No
     plt.close(fig)
 
 
-def yearly_updates_figure(mae: pl.DataFrame, path: Path, model: str = "the selected model") -> None:
+def yearly_updates_figure(
+    mae: pl.DataFrame, path: Path, model: str = "the selected model", published: pl.DataFrame | None = None
+) -> None:
     """Plan §6 checkpoint curve: test-year MAE per horizon against years of training data (``yearly_mae.parquet``);
-    raw MEPS (the same hours for every checkpoint) dashed."""
+    raw MEPS (the same hours for every checkpoint) dashed. ``published``: test metrics of the published model
+    (retrained from scratch to the last cutoff), drawn as a star at the last checkpoint."""
     import matplotlib.pyplot as plt
+    from matplotlib.lines import Line2D
 
     fig, axes = plt.subplots(1, len(PANELS), figsize=(15, 4), dpi=150)
     for ax, (variable, wet, title) in zip(axes, PANELS, strict=True):
@@ -158,15 +162,26 @@ def yearly_updates_figure(mae: pl.DataFrame, path: Path, model: str = "the selec
                     label=f"+{horizon} h")
             ax.axhline(horizon_rows[f"{metric}_raw"][-1], color=SLOTS[slot], linestyle="--", linewidth=0.8, alpha=0.6)
 
+            if published is not None:
+                published_rows = published.filter((pl.col("variable") == variable) & (pl.col("horizon_h") == horizon))
+                # beside the last checkpoint, not on top of it
+                ax.plot(horizon_rows["years"][-1] + 0.25, published_rows[metric][0], color=SLOTS[slot], marker="*",
+                        markersize=11, markeredgecolor="white", linestyle="none")
+
         ax.set_xlabel("years of training data", color=INK_2)
         ax.set_ylabel(f"MAE ({UNITS[variable]})", color=INK_2)
         ax.set_title(title, color=INK, loc="left", fontsize=11)
         _style(ax)
 
-    fig.legend(*axes[0].get_legend_handles_labels(), frameon=False, fontsize=8, ncols=len(HORIZONS),
-               loc="lower center", labelcolor=INK)
+    handles, labels = axes[0].get_legend_handles_labels()
+    handles.append(Line2D([], [], color=INK_2, linestyle="--", linewidth=0.8))
+    labels.append("raw MEPS")
+    if published is not None:
+        handles.append(Line2D([], [], color=INK_2, marker="*", markersize=11, linestyle="none"))
+        labels.append("published model (retrained from scratch)")
+    fig.legend(handles, labels, frameon=False, fontsize=8, ncols=len(labels), loc="lower center", labelcolor=INK)
     fig.suptitle(
-        f"Test-year MAE of {model} after each yearly update (lower is better; dashed: raw MEPS)\n"
+        f"Test-year MAE of {model} after each yearly update (lower is better)\n"
         f"training cutoffs {mae['cutoff'].min()[:10]} … {mae['cutoff'].max()[:10]}",
         color=INK, x=0.01, ha="left", fontsize=11,
     )

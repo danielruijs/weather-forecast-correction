@@ -419,7 +419,8 @@ def test_yearly_updates_warm_start_each_year_and_score_the_test_year(fake_featur
     assert curve.group_by("variable", "horizon_h").agg(pl.col("n").n_unique())["n"].max() == 1
     assert curve["mae"].is_finite().all()
 
-    yearly_updates_figure(curve, checkpoints_path.parent / "yearly_updates.png")
+    last_checkpoint = curve.filter(pl.col("cutoff") == pl.col("cutoff").max())  # stands in for the published model
+    yearly_updates_figure(curve, checkpoints_path.parent / "yearly_updates.png", published=last_checkpoint)
     assert (checkpoints_path.parent / "yearly_updates.png").exists()
 
     # the frozen checkpoints are never replaced
