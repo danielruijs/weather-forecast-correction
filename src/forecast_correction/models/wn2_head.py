@@ -74,33 +74,40 @@ class WN2Config(SequenceConfig):
     latent_hidden: int = 64
     use_latents: bool = True
     latent_pcs: int = 0  # 0 = all dimensions; k > 0 = the k leading principal components of the training latents
+    # a trained Transformer run's model directory: take its encoder and head-input layer, keep them fixed and train only
+    # the new layers (a head on the Transformer's features); "" = train everything from scratch
+    base_run: str = ""
 
 
-class WN2TransformerModel(SequenceModel):
-    name = "wn2_transformer"
-    encoder = "transformer"
-    Config = WN2Config
+class LatentInput:
+    """The station's WN2 latent as the Transformer's extra input (``SequenceModel.extra``): which latent each row gets,
+    its normalisation (and principal components) fitted on the training rows, and the per-batch gather."""
 
-    def __init__(self, config=None, **overrides: Any) -> None:
-        super().__init__(config, **overrides)
-        if self.config.use_latents and self.config.latent_delay_h < MIN_DELAY_H:
-            raise ValueError(f"latent_delay_h={self.config.latent_delay_h}: under {MIN_DELAY_H} h the ERA5 latent has assimilated "
-                             "observations after the issue time")
-        self.latent_mean: list[float] | None = None
-        self.latent_std: list[float] | None = None
-        self.latent_pca: list[list[float]] | None = None  # (k, d) components, rows scaled by 1 / their std
+    def __init__(self, config: WN2Config) -> None:
+        self.config = config
+        self.mean: list[float] | None = None
+        self.std: list[float] | None = None
+        self.pca: list[list[float]] | None = None  # (k, d) components, rows scaled by 1 / their std
         self._device_table: tuple[str, Any] | None = None
 
-    # --- the latent table ---------------------------------------------------------------------------
-
-    def _path(self) -> Path:
+    @property
+    def path(self) -> Path:
         return Path(self.config.latents_dir) if self.config.latents_dir else default_latents_dir()
 
-    def _table(self) -> LatentTable:
-        return load_station_latents(self._path())
+    @property
+    def table(self) -> LatentTable:
+        return load_station_latents(self.path)
 
-    def _rows_and_coverage(self, f: Features) -> tuple[np.ndarray, float]:
-        times, ids, lat = self._table()  # LatentTable
+    @property
+    def width(self) -> int:
+        return (self.config.latent_pcs or self.table.latents.shape[-1]) + 1  # + the present flag
+
+    @property
+    def hidden(self) -> int:
+        return self.config.latent_hidden
+
+    def rows_and_coverage(self, f: Features) -> tuple[np.ndarray, float]:
+        times, ids, lat = self.table
         n_t, n_s = lat.shape[:2]
         issue = f.table["issue_time"].dt.epoch("ns").to_numpy()
         snap = snapshot_for(issue, self.config.latent_delay_h)
@@ -112,21 +119,12 @@ class WN2TransformerModel(SequenceModel):
         rows = np.where(ok, ti * n_s + si, n_t * n_s)  # n_t × n_s = the "no latent" row
         return rows.astype(np.int64), float(ok.mean()) if len(ok) else 1.0
 
-    # --- hooks of SequenceModel ---------------------------------------------------------------------
+    def rows(self, f: Features) -> np.ndarray:
+        return self.rows_and_coverage(f)[0]
 
-    def _n_extra(self) -> int:
-        if not self.config.use_latents:
-            return 0
-        return (self.config.latent_pcs or self._table().latents.shape[-1]) + 1  # + the present flag
-
-    def _extra_hidden(self) -> int:
-        return self.config.latent_hidden
-
-    def _prepare_extra(self, train: Features) -> None:
-        if not self.config.use_latents:
-            return
-        rows, _ = self._rows_and_coverage(train)
-        lat = self._table().latents
+    def prepare(self, train: Features) -> None:
+        rows = self.rows(train)
+        lat = self.table.latents
         flat = lat.reshape(-1, lat.shape[-1])
         used = np.unique(rows[rows < len(flat)])
         if not len(used):
@@ -134,28 +132,24 @@ class WN2TransformerModel(SequenceModel):
         x = flat[used].astype(np.float64)
         mean, std = x.mean(0), x.std(0)
         std = np.where(std > 1e-6, std, 1.0)
-        self.latent_mean, self.latent_std = mean.tolist(), std.tolist()
-        self.latent_pca = None
+        self.mean, self.std, self.pca = mean.tolist(), std.tolist(), None
         k = self.config.latent_pcs
         if k:
             z = (x - mean) / std
             _, sv, vt = np.linalg.svd(z, full_matrices=False)
             pc_std = sv[:k] / np.sqrt(max(len(z) - 1, 1))
-            self.latent_pca = (vt[:k] / np.where(pc_std > 1e-9, pc_std, 1.0)[:, None]).tolist()
+            self.pca = (vt[:k] / np.where(pc_std > 1e-9, pc_std, 1.0)[:, None]).tolist()
         self._device_table = None
 
-    def _extra_rows(self, f: Features) -> np.ndarray | None:
-        return self._rows_and_coverage(f)[0] if self.config.use_latents else None
-
-    def _extra_batch(self, rows: np.ndarray, device):
+    def batch(self, rows: np.ndarray, device):
         import torch
 
         key = str(device)
         if self._device_table is None or self._device_table[0] != key:
-            lat = self._table().latents
+            lat = self.table.latents
             flat = lat.reshape(-1, lat.shape[-1])
-            mean, std = np.asarray(self.latent_mean, np.float32), np.asarray(self.latent_std, np.float32)
-            proj = None if self.latent_pca is None else np.asarray(self.latent_pca, np.float32).T  # (d, k)
+            mean, std = np.asarray(self.mean, np.float32), np.asarray(self.std, np.float32)
+            proj = None if self.pca is None else np.asarray(self.pca, np.float32).T  # (d, k)
             width = flat.shape[1] if proj is None else proj.shape[1]
             table = np.zeros((len(flat) + 1, width), np.float16)  # last row: no latent → 0
             for i in range(0, len(flat), 200_000):
@@ -168,30 +162,92 @@ class WN2TransformerModel(SequenceModel):
         present = (idx < len(table) - 1).float().unsqueeze(1)
         return torch.cat([table[idx].float(), present], dim=1)
 
-    def _ckpt_extra(self) -> dict[str, Any]:
-        return {"latent_mean": self.latent_mean, "latent_std": self.latent_std, "latent_pca": self.latent_pca}
+    def state(self) -> dict[str, Any]:
+        return {"latent_mean": self.mean, "latent_std": self.std, "latent_pca": self.pca}
 
-    def _load_extra(self, ckpt: dict[str, Any]) -> None:
-        self.latent_mean, self.latent_std = ckpt.get("latent_mean"), ckpt.get("latent_std")
-        self.latent_pca = ckpt.get("latent_pca")
+    def load_state(self, ckpt: dict[str, Any]) -> None:
+        self.mean, self.std, self.pca = ckpt.get("latent_mean"), ckpt.get("latent_std"), ckpt.get("latent_pca")
         self._device_table = None
 
-    def fit(self, train: Features, val: Features | None = None) -> dict[str, Any]:
-        info = super().fit(train, val)
-        if self.config.use_latents:
-            times, ids, lat = self._table()
-            info["latents"] = {
-                "dir": str(self._path()), "times": int(len(times)), "stations": int(len(ids)), "dim": int(lat.shape[-1]),
+    def describe(self, train: Features, val: Features | None) -> dict[str, Any]:
+        times, ids, lat = self.table
+        return {"dir": str(self.path), "times": int(len(times)), "stations": int(len(ids)), "dim": int(lat.shape[-1]),
                 "first": str(np.datetime64(int(times[0]), "ns")), "last": str(np.datetime64(int(times[-1]), "ns")),
                 "delay_h": self.config.latent_delay_h, "pcs": self.config.latent_pcs,
-                "train_coverage": self._rows_and_coverage(train)[1],
-                "val_coverage": self._rows_and_coverage(val)[1] if val is not None and val.table.height else None,
-            }
+                "train_coverage": self.rows_and_coverage(train)[1],
+                "val_coverage": self.rows_and_coverage(val)[1] if val is not None and val.table.height else None}
+
+
+FROZEN = ("encoder", "head_in")  # with base_run: the modules taken from the base Transformer and kept fixed
+
+
+def freeze_base(net, base: Path, norm, head_cols: list[str]) -> dict[str, int]:
+    """Copy the sequence encoder and the head-input layer from a trained Transformer run (``base`` = its ``model``
+    directory) into ``net``, fix them (no gradient) and keep them in eval mode (no dropout), so only the new layers
+    train: a head on the frozen Transformer's features. The base must have normalised its inputs identically (the
+    same training rows), or its features would mean something else here."""
+    import json
+
+    import torch
+
+    meta = json.loads((base / "model.json").read_text())
+    if meta["model"] not in ("transformer", "wn2_transformer"):
+        raise ValueError(f"{base}: base_run must be a Transformer run, not {meta['model']}")
+    ckpt = torch.load(base / "model.pt", map_location="cpu", weights_only=True)
+    if ckpt["head_cols"] != head_cols or ckpt["norm"]["seq_mean"] != norm.seq_mean or ckpt["norm"]["head_mean"] != norm.head_mean:
+        raise ValueError(f"{base}: the base run normalised its inputs differently (other training rows?)")
+    own = net.state_dict()
+    copied = {k: v for k, v in ckpt["state_dict"].items() if k.split(".")[0] in FROZEN}
+    for k, v in copied.items():
+        if k not in own or own[k].shape != v.shape:
+            raise ValueError(f"{base}: {k} does not fit this net (another d_model, layers, heads or head_hidden?)")
+    net.load_state_dict(copied, strict=False)
+    frozen = 0
+    for name in FROZEN:
+        module = getattr(net, name)
+        for p in module.parameters():
+            p.requires_grad_(False)
+            frozen += p.numel()
+        module.train = lambda mode=True, m=module: torch.nn.Module.train(m, False)  # stays in eval mode (no dropout)
+        module.eval()
+    return {"frozen_params": frozen, "trainable_params": sum(p.numel() for p in net.parameters() if p.requires_grad)}
+
+
+class WN2TransformerModel(SequenceModel):
+    name = "wn2_transformer"
+    encoder = "transformer"
+    Config = WN2Config
+
+    def __init__(self, config=None, **overrides: Any) -> None:
+        super().__init__(config, **overrides)
+        if self.config.use_latents and self.config.latent_delay_h < MIN_DELAY_H:
+            raise ValueError(f"latent_delay_h={self.config.latent_delay_h}: under {MIN_DELAY_H} h the ERA5 latent has assimilated "
+                             "observations after the issue time")
+        self.extra = LatentInput(self.config) if self.config.use_latents else None
+        self._fitting = False
+        self.frozen: dict[str, int] | None = None
+
+    def _net(self, n_seq: int, n_head: int):
+        net = super()._net(n_seq, n_head)
+        if self.config.base_run and self._fitting:  # when loading, the checkpoint already holds every weight
+            self.frozen = freeze_base(net, Path(self.config.base_run), self.norm, self.head_cols)
+        return net
+
+    def fit(self, train: Features, val: Features | None = None) -> dict[str, Any]:
+        self._fitting = True
+        try:
+            info = super().fit(train, val)
+        finally:
+            self._fitting = False
+        if self.extra is not None:
+            info["latents"] = self.extra.describe(train, val)
+        if self.frozen is not None:
+            info["base_run"] = {"path": self.config.base_run, **self.frozen}
         return info
 
     def predict(self, f: Features) -> np.ndarray:
-        if self.config.use_latents and f.table.height:
-            _, coverage = self._rows_and_coverage(f)
+        if self.extra is not None and f.table.height:
+            _, coverage = self.extra.rows_and_coverage(f)
             if coverage < 1.0:
                 import logging
 

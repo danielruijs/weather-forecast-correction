@@ -73,8 +73,8 @@ def test_rows_map_to_the_right_latent_and_never_a_future_one(feats, tmp_path):
     write_latents(tmp_path, [999, 1000, 1001, 1002], times,
                   value=lambda t, s: np.r_[(t - START) / timedelta(hours=1), s - 1000, np.zeros(DIM - 2)])
     m = wn2_head.WN2TransformerModel(latents_dir=str(tmp_path))
-    rows, coverage = m._rows_and_coverage(feats)
-    flat = m._table()[2].reshape(-1, DIM).astype(np.float32)
+    rows, coverage = m.extra.rows_and_coverage(feats)
+    flat = m.extra.table.latents.reshape(-1, DIM).astype(np.float32)
     issue_h = (feats.table["issue_time"].dt.epoch("s").to_numpy() - int(START.timestamp())) / 3600
     have = rows < len(flat)
     snap_h, station = flat[rows[have], 0], flat[rows[have], 1]
@@ -90,10 +90,10 @@ def test_rows_map_to_the_right_latent_and_never_a_future_one(feats, tmp_path):
 def test_missing_latents_are_zero_with_a_flag(feats, tmp_path):
     write_latents(tmp_path, [1000, 1001, 1002], snapshots())
     m = wn2_head.WN2TransformerModel(latents_dir=str(tmp_path))
-    m._prepare_extra(feats)
-    rows, _ = m._rows_and_coverage(feats)
-    x = m._extra_batch(rows, torch.device("cpu")).numpy()
-    missing = rows == m._table()[2].shape[0] * 3
+    m.extra.prepare(feats)
+    rows, _ = m.extra.rows_and_coverage(feats)
+    x = m.extra.batch(rows, torch.device("cpu")).numpy()
+    missing = rows == m.extra.table.latents.shape[0] * 3
     assert x.shape == (len(rows), DIM + 1)
     assert np.all(x[missing] == 0) and np.all(x[~missing, -1] == 1)
     # normalised with the training rows' statistics
@@ -117,7 +117,7 @@ def latent_driven(feats, tmp_path):
     """Labels that depend on the row's latent (dim 0), which the head can see and the control cannot."""
     lat = write_latents(tmp_path, [1000, 1001, 1002], snapshots(first=START - timedelta(days=1)), seed=3)
     m = wn2_head.WN2TransformerModel(latents_dir=str(tmp_path))
-    rows, coverage = m._rows_and_coverage(feats)
+    rows, coverage = m.extra.rows_and_coverage(feats)
     assert coverage == 1.0
     signal = lat.reshape(-1, DIM)[rows, 0].astype(np.float32)
     t = feats.table.with_columns((feats.table[c] + 1.5 * signal) for c in LABELS)
@@ -164,13 +164,13 @@ def test_principal_components(feats, tmp_path):
     """latent_pcs = k: k whitened components fitted on the training rows, kept through save/reload."""
     write_latents(tmp_path / "l", [1000, 1001, 1002], snapshots(first=START - timedelta(days=1)), seed=5)
     m = wn2_head.WN2TransformerModel(latents_dir=str(tmp_path / "l"), latent_pcs=3, **SMALL)
-    assert m._n_extra() == 4
+    assert m.extra.width == 4
     cut = int(feats.table.height * 0.7)
     train, val = Features(feats.table[:cut], feats.seq[:cut]), Features(feats.table[cut:], feats.seq[cut:])
     info = m.fit(train, val)
     assert info["n_extra_inputs"] == 4 and info["latents"]["pcs"] == 3
-    rows, _ = m._rows_and_coverage(train)
-    x = m._extra_batch(np.unique(rows), torch.device("cpu")).numpy()[:, :3]
+    rows, _ = m.extra.rows_and_coverage(train)
+    x = m.extra.batch(np.unique(rows), torch.device("cpu")).numpy()[:, :3]
     np.testing.assert_allclose(x.std(0), 1, atol=0.02)  # whitened on the training rows (float16 table)
     np.testing.assert_allclose(np.corrcoef(x.T), np.eye(3), atol=0.05)  # uncorrelated components
     m.save(tmp_path / "model")
@@ -184,3 +184,47 @@ def test_delay_under_nine_hours_is_refused(tmp_path):
         wn2_head.WN2TransformerModel(latents_dir=str(tmp_path), latent_delay_h=6)
     wn2_head.WN2TransformerModel(latents_dir=str(tmp_path), latent_delay_h=9)
     wn2_head.WN2TransformerModel(use_latents=False, latent_delay_h=0)  # the control never reads latents
+
+
+def test_head_on_a_frozen_base(feats, tmp_path):
+    """base_run: the encoder and head-input layer come from a trained Transformer and stay fixed (and in eval mode),
+    only the latent branch and the output MLP train."""
+    write_latents(tmp_path / "l", [1000, 1001, 1002], snapshots(first=START - timedelta(days=1)), seed=7)
+    cut = int(feats.table.height * 0.7)
+    train, val = Features(feats.table[:cut], feats.seq[:cut]), Features(feats.table[cut:], feats.seq[cut:])
+    cfg = {k: v for k, v in SMALL.items() if k != "latent_hidden"}
+    base = TransformerModel(**cfg)
+    base.fit(train, val)
+    base.save(tmp_path / "base")
+    head = wn2_head.WN2TransformerModel(latents_dir=str(tmp_path / "l"), base_run=str(tmp_path / "base"), latent_pcs=4, **SMALL)
+    info = head.fit(train, val)
+    b, h = base.net.state_dict(), head.net.state_dict()
+    for k in b:
+        if k.split(".")[0] in wn2_head.FROZEN:
+            assert torch.equal(b[k], h[k]), k  # copied and never updated
+    assert not head.net.encoder.training and not head.net.head_in.training  # no dropout in the frozen part
+    assert info["base_run"]["frozen_params"] == sum(p.numel() for n, p in base.net.named_parameters() if n.split(".")[0] in wn2_head.FROZEN)
+    assert info["base_run"]["trainable_params"] == sum(p.numel() for p in head.net.parameters() if p.requires_grad) > 0
+    # the saved head reloads to the same predictions without needing the base again
+    head.save(tmp_path / "head")
+    (tmp_path / "base" / "model.pt").unlink()
+    wn2_head._TABLES.clear()
+    np.testing.assert_array_equal(load_model(tmp_path / "head").predict(val), head.predict(val))
+
+
+def test_frozen_base_must_match(feats, tmp_path):
+    write_latents(tmp_path / "l", [1000, 1001, 1002], snapshots(first=START - timedelta(days=1)), seed=7)
+    cut = int(feats.table.height * 0.7)
+    train, val = Features(feats.table[:cut], feats.seq[:cut]), Features(feats.table[cut:], feats.seq[cut:])
+    cfg = {k: v for k, v in SMALL.items() if k != "latent_hidden"}
+    other = TransformerModel(**cfg)
+    other.fit(Features(feats.table[:cut // 2], feats.seq[:cut // 2]), val)  # other training rows → other normalisation
+    other.save(tmp_path / "other")
+    with pytest.raises(ValueError, match="normalised its inputs differently"):
+        wn2_head.WN2TransformerModel(latents_dir=str(tmp_path / "l"), base_run=str(tmp_path / "other"), **SMALL).fit(train, val)
+    from forecast_correction.models.baselines import RawMEPS
+
+    RawMEPS().save(tmp_path / "raw")
+    with pytest.raises(ValueError, match="must be a Transformer run"):
+        wn2_head.WN2TransformerModel(latents_dir=str(tmp_path / "l"), base_run=str(tmp_path / "raw"), **SMALL).fit(train, val)
+

@@ -180,37 +180,19 @@ class SequenceModel(Model):
         self.norm: Normaliser | None = None
         self.net = None
         self.history: list[dict[str, float]] = []
+        self.extra = None  # see "an optional extra per-sample input"
 
     def _inputs(self, f: Features) -> tuple[np.ndarray, np.ndarray]:
         return _encode(f.seq, matrix(f.table, self.head_cols), self.norm)
 
-    # --- extra per-sample input (none here; the WN2 head adds its latents) -------------------------
-
-    def _n_extra(self) -> int:
-        return 0
-
-    def _extra_hidden(self) -> int:
-        return 64
-
-    def _prepare_extra(self, train: Features) -> None:
-        """Called in ``fit`` after the normaliser, before the net is built."""
-
-    def _extra_rows(self, f: Features) -> np.ndarray | None:
-        """One index per row into the extra input, or None for no extra input."""
-        return None
-
-    def _extra_batch(self, rows: np.ndarray, device):
-        """The extra input of a batch, a ``(len(rows), _n_extra())`` float tensor on ``device``."""
-        raise NotImplementedError
-
-    def _ckpt_extra(self) -> dict[str, Any]:
-        return {}
-
-    def _load_extra(self, ckpt: dict[str, Any]) -> None:
-        pass
+    # --- an optional extra per-sample input ---------------------------------------------------------
+    # ``self.extra`` (None here; the WN2 head sets one) is an object with ``width`` (inputs per sample), ``hidden``
+    # (its branch's size), ``prepare(train)``, ``rows(f)`` (one index per row), ``batch(rows, device)`` (a float
+    # tensor) and ``state()`` / ``load_state(ckpt)`` (what the checkpoint keeps). Without it nothing changes.
 
     def _net(self, n_seq: int, n_head: int):
-        return _build_net(self.encoder, n_seq, n_head, self.config, self._n_extra(), self._extra_hidden())
+        e = self.extra
+        return _build_net(self.encoder, n_seq, n_head, self.config, e.width if e else 0, e.hidden if e else 64)
 
     def _targets(self, f: Features) -> np.ndarray:
         y = f.table.select(pl.col(LABELS).cast(pl.Float32)).to_numpy()
@@ -241,13 +223,14 @@ class SequenceModel(Model):
         self.norm = Normaliser.fit(train.seq, head, y_raw)
         X_seq, X_head = _encode(train.seq, head, self.norm)
         Y = self._targets(train)
-        self._prepare_extra(train)
-        extra_rows = self._extra_rows(train)
+        if self.extra is not None:
+            self.extra.prepare(train)
+        extra_rows = self.extra.rows(train) if self.extra is not None else None
         has_val = val is not None and val.table.height > 0 and not np.isnan(self._targets(val)).all()
         if has_val:
             V_seq, V_head = self._inputs(val)
             VY = self._targets(val)
-            val_extra_rows = self._extra_rows(val)
+            val_extra_rows = self.extra.rows(val) if self.extra is not None else None
 
         self.net = self._net(X_seq.shape[-1], X_head.shape[-1]).to(device)
         opt = torch.optim.AdamW(self.net.parameters(), lr=cfg.lr, weight_decay=cfg.weight_decay)
@@ -301,7 +284,7 @@ class SequenceModel(Model):
             "n_params": n_params,
             "n_seq_channels": X_seq.shape[-1],
             "n_head_inputs": X_head.shape[-1],
-            "n_extra_inputs": self._n_extra(),
+            "n_extra_inputs": self.extra.width if self.extra is not None else 0,
             "train_seconds": round(time.perf_counter() - t_start, 2),
             "history": self.history,
         }
@@ -312,7 +295,7 @@ class SequenceModel(Model):
         target = torch.from_numpy(y).to(device)
         known = ~torch.isnan(target)
         n = int(known.sum())
-        extra_input = None if extra is None else self._extra_batch(extra, device)
+        extra_input = None if extra is None else self.extra.batch(extra, device)
         pred = self.net(torch.from_numpy(seq).to(device), torch.from_numpy(head).to(device), extra_input)
         diff = torch.where(known, pred - torch.nan_to_num(target), torch.zeros_like(pred))
         return (diff**2).sum() / max(n, 1), n
@@ -334,14 +317,14 @@ class SequenceModel(Model):
         import torch
 
         seq, head = self._inputs(f)
-        extra = self._extra_rows(f)
+        extra = self.extra.rows(f) if self.extra is not None else None
         device = torch.device(pick_device(self.config.device))
         self.net.to(device).eval()
         out = []
         with torch.no_grad():
             for i in range(0, len(seq), 4 * self.config.batch_size):
                 s = slice(i, i + 4 * self.config.batch_size)
-                extra_input = None if extra is None else self._extra_batch(extra[s], device)
+                extra_input = None if extra is None else self.extra.batch(extra[s], device)
                 out.append(self.net(torch.from_numpy(seq[s]).to(device), torch.from_numpy(head[s]).to(device), extra_input).cpu().numpy())
         self.net.to("cpu")
         z = np.concatenate(out) if out else np.zeros((0, len(LABELS)), np.float32)
@@ -358,7 +341,7 @@ class SequenceModel(Model):
                 "seq_channels": list(SEQ_CHANNELS),
                 "labels": list(LABELS),
                 "history": self.history,
-                **self._ckpt_extra(),
+                **(self.extra.state() if self.extra is not None else {}),
             },
             path / "model.pt",
         )
@@ -372,7 +355,8 @@ class SequenceModel(Model):
         self.norm = Normaliser(**ckpt["norm"])
         self.head_cols = ckpt["head_cols"]
         self.history = ckpt["history"]
-        self._load_extra(ckpt)
+        if self.extra is not None:
+            self.extra.load_state(ckpt)
         n_seq = len(SEQ_CHANNELS) + len(MASKED_CHANNELS)
         n_head = len(self.head_cols) + len(self.norm.head_flagged)
         self.net = self._net(n_seq, n_head)
