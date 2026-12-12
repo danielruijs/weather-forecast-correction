@@ -195,6 +195,7 @@ PAGE = """<!doctype html>
   details summary { cursor: pointer; color: var(--navy); font-weight: 600; margin: 12px 0; }
   .chart { width: 100%; height: auto; display: block; }
   .wide { overflow-x: auto; }
+  .wn2t td:first-child { white-space: normal; }  /* long run labels wrap, so the score columns stay in view */
   .key { display: flex; gap: 16px; flex-wrap: wrap; font-size: 13px; color: var(--muted); margin-top: 4px; }
   .key i { display: inline-block; width: 18px; height: 0; border-top: 2px solid; vertical-align: middle; margin-right: 6px; }
 
@@ -357,12 +358,12 @@ function wn2Section(k) {  // the WeatherNext 2 extension: an offline evaluation,
   const eff = (e, split) => !e || !e[split] ? "–" : e[split].per_seed.map(x => x == null ? "–" : sgn(x, 4)).join(", ") +
     "<br><small>seed spread " + sc(e[split].seed_spread) + "</small>";
   let h = '<h3>WeatherNext 2 extension (offline evaluation)</h3><p class="note">' + esc(WN2.about) + "</p>";
-  h += '<h4>Scores</h4><div class="wide"><table><tr><th>Model</th><th>Validation</th><th>Test year</th></tr>' +
+  h += '<h4>Scores</h4><div class="wide"><table class="wn2t"><tr><th>Model</th><th>Validation</th><th>Test year</th></tr>' +
     WN2.models.map(m => "<tr><td>" + (m.shown ? "<b>" + esc(m.label) + "</b>" : esc(m.label)) + "</td><td>" + sc(m.val_score) + "</td><td>" + sc(m.test_score) + "</td></tr>").join("") +
     '</table></div><p class="note">Mean RMSE skill over the 8 outputs; higher is better. The validation year (' + esc(WN2.splits.val) + ") decides; the test year (" +
     esc(WN2.splits.test) + ") is reported only.</p>";
   const effects = Object.values(WN2.effect || {});
-  if (effects.length) h += '<h4>Effect of the latents (head − control, per seed)</h4><div class="wide"><table><tr><th>Latents</th><th>Validation</th><th>Test year</th></tr>' +
+  if (effects.length) h += '<h4>Effect of the latents (head − control, per seed)</h4><div class="wide"><table class="wn2t"><tr><th>Latents</th><th>Validation</th><th>Test year</th></tr>' +
     effects.map(e => "<tr><td>" + esc(e.label) + "</td><td>" + eff(e, "val") + "</td><td>" + eff(e, "test") + "</td></tr>").join("") + "</table></div>";
   h += "<h4>Test-year average error, this station, " + v.unit + "</h4>" + (WN2_STATION ? wn2Table(WN2_STATION.test_by_horizon, k) : '<p class="pending">No WN2 evaluation for this station.</p>');
   h += "<h4>Test-year average error, all stations" + (WN2.stations ? " (" + WN2.stations + ")" : "") + ", " + v.unit + "</h4>" + wn2Table(WN2.test_by_horizon, k);

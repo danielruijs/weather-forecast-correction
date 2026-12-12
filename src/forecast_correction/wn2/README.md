@@ -281,13 +281,15 @@ Deviations from #17:
 
 - The 1° checkpoint is `WeatherNextCyclones_Mini`: no other WN2 Mini at 1° exists (same architecture, trained
   separately).
-- More than a head is trained: the whole Transformer is retrained with the latent branch. The paired controls
-  isolate the latents' effect, which a head on a frozen Transformer would not.
+- Both readings of "train a head" are evaluated: the whole Transformer retrained with the latent branch, and (as the
+  issue words it) only a new head on the frozen #12 Transformer (`base_run`: its encoder and head-input layer copied
+  and fixed). Each has its own paired controls.
 - The HRES delay was measured over 14 runs (9–12 Dec 2026; at most 7 h 34 min); a longer sample, or ECMWF changing its
   dissemination schedule, would be worth rechecking before going live.
 - The dashboard section and its daily refresh were added on request; #17 asks only for an extension result.
 
-Runs (`/models/wn2_transformer/<id>`, commit `a62f7b8` / `f476334`, L40S, 16–30 min each):
+Runs (`/models/wn2_transformer/<id>`, L40S; retrained arms at commits `a62f7b8` / `f476334`, 16–30 min each; frozen-head
+arm at `f467b04`, 11–12 min each, 119,296 parameters frozen):
 
 | run | latents | seed | epochs (best) | best val loss |
 |---|---|---|---|---|
@@ -297,6 +299,10 @@ Runs (`/models/wn2_transformer/<id>`, commit `a62f7b8` / `f476334`, L40S, 16–3
 | `head_s1` | all 512 | 1 | 10 (4) | 0.6011 |
 | `pca16_s0` | 16 PCs | 0 | 18 (12) | 0.5903 |
 | `pca16_s1` | 16 PCs | 1 | 15 (9) | 0.5924 |
+| `fhead_ctrl_s0` | none, head on the frozen `transformer/v1` | 0 | 11 (5) | 0.5938 |
+| `fhead_ctrl_s1` | none, head on the frozen `transformer/v1` | 1 | 11 (5) | 0.5929 |
+| `fhead_pca16_s0` | 16 PCs, head on the frozen `transformer/v1` | 0 | 7 (1) | 0.5915 |
+| `fhead_pca16_s1` | 16 PCs, head on the frozen `transformer/v1` | 1 | 6 (0) | 0.5920 |
 
 All latent runs had a latent for 100 % of training and validation rows.
 
@@ -308,38 +314,47 @@ Score = the selection rule's mean RMSE skill over the 8 outputs, on hours every 
 |---|---|---|---|
 | all 512 latents | **−0.0058, −0.0050** | 0.0006 | −0.0025, −0.0042 |
 | 16 principal components | **+0.0017, +0.0005** | 0.0015 | +0.0019, +0.0016 |
+| 16 principal components, head on the frozen Transformer | **+0.0012, +0.0004** | 0.0005 | +0.0016, −0.0001 |
 
 Validation ranking:
 
 | rank | model | score |
 |---|---|---|
 | 1 | wn2_pca16_s0 | 0.2485 |
-| 2 | wn2_pca16_s1 | 0.2471 |
-| 3 | transformer | 0.2468 |
-| 4 | wn2_ctrl_s0 | 0.2468 |
-| 5 | wn2_ctrl_s1 | 0.2466 |
-| 6 | lstm | 0.2458 |
-| 7 | wn2_head_s1 | 0.2416 |
-| 8 | wn2_head_s0 | 0.2410 |
-| 9 | xgboost | 0.2166 |
-| 10 | rolling_bias | 0.0088 |
-| 11 | raw | 0.0000 |
+| 2 | wn2_fhead_pca16_s0 | 0.2476 |
+| 3 | wn2_fhead_pca16_s1 | 0.2473 |
+| 4 | wn2_pca16_s1 | 0.2471 |
+| 5 | wn2_fhead_ctrl_s1 | 0.2469 |
+| 6 | transformer | 0.2468 |
+| 7 | wn2_ctrl_s0 | 0.2468 |
+| 8 | wn2_ctrl_s1 | 0.2466 |
+| 9 | wn2_fhead_ctrl_s0 | 0.2464 |
+| 10 | lstm | 0.2458 |
+| 11 | wn2_head_s1 | 0.2416 |
+| 12 | wn2_head_s0 | 0.2410 |
+| 13 | xgboost | 0.2166 |
+| 14 | rolling_bias | 0.0088 |
+| 15 | raw | 0.0000 |
 
 Test year (reporting only):
 
 | rank | model | score |
 |---|---|---|
-| 1 | wn2_pca16_s0 | 0.2470 |
-| 2 | wn2_pca16_s1 | 0.2464 |
-| 3 | transformer | 0.2451 |
-| 4 | wn2_ctrl_s0 | 0.2451 |
-| 5 | wn2_ctrl_s1 | 0.2447 |
-| 6 | lstm | 0.2447 |
-| 7 | wn2_head_s0 | 0.2426 |
-| 8 | wn2_head_s1 | 0.2406 |
-| 9 | xgboost | 0.2245 |
-| 10 | rolling_bias | 0.0109 |
-| 11 | raw | 0.0000 |
+| 1 | wn2_fhead_pca16_s0 | 0.2473 |
+| 2 | wn2_pca16_s0 | 0.2470 |
+| 3 | wn2_pca16_s1 | 0.2464 |
+| 4 | wn2_fhead_ctrl_s1 | 0.2463 |
+| 5 | wn2_fhead_pca16_s1 | 0.2461 |
+| 6 | wn2_fhead_ctrl_s0 | 0.2457 |
+| 7 | transformer | 0.2451 |
+| 8 | wn2_ctrl_s0 | 0.2451 |
+| 9 | wn2_ctrl_s1 | 0.2447 |
+| 10 | lstm | 0.2447 |
+| 11 | wn2_head_s0 | 0.2426 |
+| 12 | wn2_head_s1 | 0.2406 |
+| 13 | xgboost | 0.2245 |
+| 14 | rolling_bias | 0.0109 |
+| 15 | raw | 0.0000 |
 
 What this says:
 
@@ -349,6 +364,9 @@ What this says:
 - **16 principal components help a little**: positive for both seeds on validation and on the test year; temperature
   MAE at +6/+12 h about 0.5–1 % lower. On validation the gain (+0.0011) is of the size of the seed spread, so the
   evidence is modest; the test year agrees in sign (+0.0017, spread 0.0006) but is not used to decide.
+- **A head on the frozen Transformer gains about as much** (+0.0012, +0.0004 on validation, above its seed spread of
+  0.0005), training only 44k parameters in 11 minutes. So the latents add a little information the Transformer's own
+  features lack; most of the forecast skill is already there.
 - Under the selection rule the PCA head would rank first (0.2485 vs the Transformer's 0.2468); as #17 asks, it stays
   an extension and the core model is unchanged. Going live would need HRES latents within the hourly pipeline
   (open data has no SST; latents 9–15 h old at issue time) and the scores above re-measured on HRES latents.
