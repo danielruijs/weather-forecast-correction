@@ -111,7 +111,20 @@ uv run fc-train calibrate data/models/<winner>/<refit_id> --months 2024-10:2025-
 uv run fc-train predict data/models/<winner>/<refit_id> --split test --months 2025-10:2026-11
 # 6. report: test table with training cutoffs + the three figures, next to model_selection.json
 uv run fc-train report data/models/comparison/<id>/model_selection.json data/models/<winner>/<refit_id>
+# 7. yearly updates (#16): one warm-started checkpoint per added year, each scored on the test year
+uv run fc-train yearly data/models/comparison/<id>/model_selection.json --months 2016-11:2026-11
 ```
+
+**Yearly updates** (plan §6, step 7): checkpoints end on every 23 November from 2017 to the final
+training cutoff (2024-11-23), so 8 checkpoints. The first trains from scratch on the winner's first
+training hour → 2017-11-22; each later one starts from the previous checkpoint's weights and
+normalisation (`init_from`) and trains on its new year only, with the refit's epochs and learning
+rates. All checkpoints are fit and listed in `yearly_checkpoints.json` (cutoff, dates and sample count
+of the new year, run, warm start) before any predicts the test year; each is then scored on that same
+year (`predictions_test.parquet` in its run, `data/models/<winner>/yearly-<stamp>-<cutoff>/`). The test
+metrics of every checkpoint go to `yearly_mae.parquet` and the curve to `yearly_updates.png`, next to
+`model_selection.json`; the published model is drawn as a star when `report` has written its test metrics. Only the sequence models' update is implemented (XGBoost's continued boosting
+and TabPFN's growing context are not). On Modal: `train_gpu --args "yearly ... --months 2016-11:2026-11"`.
 
 Full-data runs go to Modal (`forecast_correction/modal_train.py`): the same commands, run in a
 container, with features and runs on the `forecast-correction-training` Volume:

@@ -1,0 +1,96 @@
+{
+  "created": "2026-12-12T12:53:04.630416+00:00",
+  "git_commit": "fe15db6",
+  "model": "transformer",
+  "update": "warm start from the previous checkpoint, train on the new year",
+  "params": {
+    "seed": 0,
+    "d_model": 64,
+    "layers": 2,
+    "heads": 4,
+    "dropout": 0.1,
+    "head_hidden": 128,
+    "lr": 0.001,
+    "weight_decay": 0.0001,
+    "batch_size": 512,
+    "max_epochs": 9,
+    "patience": 5,
+    "device": "auto",
+    "num_threads": 0,
+    "lr_schedule": null
+  },
+  "checkpoints": [
+    {
+      "cutoff": "2017-11-23T00:00:00+00:00",
+      "run": "/data/models/transformer/yearly-20261212T123243Z-2017-11-23",
+      "warm_start_from": null,
+      "first_issue_time": "2016-11-08T03:00:00+00:00",
+      "last_issue_time": "2017-11-22T23:00:00+00:00",
+      "samples": 1294614,
+      "years": 1.04
+    },
+    {
+      "cutoff": "2018-11-23T00:00:00+00:00",
+      "run": "/data/models/transformer/yearly-20261212T123243Z-2018-11-23",
+      "warm_start_from": "/data/models/transformer/yearly-20261212T123243Z-2017-11-23",
+      "first_issue_time": "2017-11-23T00:00:00+00:00",
+      "last_issue_time": "2018-11-22T23:00:00+00:00",
+      "samples": 1243920,
+      "years": 2.04
+    },
+    {
+      "cutoff": "2019-11-23T00:00:00+00:00",
+      "run": "/data/models/transformer/yearly-20261212T123243Z-2019-11-23",
+      "warm_start_from": "/data/models/transformer/yearly-20261212T123243Z-2018-11-23",
+      "first_issue_time": "2018-11-23T00:00:00+00:00",
+      "last_issue_time": "2019-11-22T23:00:00+00:00",
+      "samples": 1239234,
+      "years": 3.04
+    },
+    {
+      "cutoff": "2020-11-23T00:00:00+00:00",
+      "run": "/data/models/transformer/yearly-20261212T123243Z-2020-11-23",
+      "warm_start_from": "/data/models/transformer/yearly-20261212T123243Z-2019-11-23",
+      "first_issue_time": "2019-11-23T00:00:00+00:00",
+      "last_issue_time": "2020-11-22T23:00:00+00:00",
+      "samples": 1247328,
+      "years": 4.04
+    },
+    {
+      "cutoff": "2021-11-23T00:00:00+00:00",
+      "run": "/data/models/transformer/yearly-20261212T123243Z-2021-11-23",
+      "warm_start_from": "/data/models/transformer/yearly-20261212T123243Z-2020-11-23",
+      "first_issue_time": "2020-11-23T00:00:00+00:00",
+      "last_issue_time": "2021-11-22T23:00:00+00:00",
+      "samples": 1243920,
+      "years": 5.04
+    },
+    {
+      "cutoff": "2022-11-23T00:00:00+00:00",
+      "run": "/data/models/transformer/yearly-20261212T123243Z-2022-11-23",
+      "warm_start_from": "/data/models/transformer/yearly-20261212T123243Z-2021-11-23",
+      "first_issue_time": "2021-11-23T00:00:00+00:00",
+      "last_issue_time": "2022-11-22T23:00:00+00:00",
+      "samples": 1243920,
+      "years": 6.04
+    },
+    {
+      "cutoff": "2023-11-23T00:00:00+00:00",
+      "run": "/data/models/transformer/yearly-20261212T123243Z-2023-11-23",
+      "warm_start_from": "/data/models/transformer/yearly-20261212T123243Z-2022-11-23",
+      "first_issue_time": "2022-11-23T00:00:00+00:00",
+      "last_issue_time": "2023-11-22T23:00:00+00:00",
+      "samples": 1243920,
+      "years": 7.04
+    },
+    {
+      "cutoff": "2024-11-23T00:00:00+00:00",
+      "run": "/data/models/transformer/yearly-20261212T123243Z-2024-11-23",
+      "warm_start_from": "/data/models/transformer/yearly-20261212T123243Z-2023-11-23",
+      "first_issue_time": "2023-11-23T00:00:00+00:00",
+      "last_issue_time": "2024-11-22T23:00:00+00:00",
+      "samples": 1247328,
+      "years": 8.04
+    }
+  ]
+}
