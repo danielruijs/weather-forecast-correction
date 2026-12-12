@@ -10,6 +10,7 @@ import pytest
 from forecast_correction.features.builder import LABELS
 from forecast_correction.models.predictions import to_predictions
 from forecast_correction.wn2 import dashboard_entries as de
+from forecast_correction.wn2 import dashboard_refresh
 
 
 @pytest.fixture
@@ -77,10 +78,20 @@ def test_refresh(setup, tmp_path):
     saved = tmp_path / "dashboard.json"
     saved.write_text(json.dumps(entries, allow_nan=False))
     cache = {"station:1000": {"live": True}}
-    assert de.refresh(saved, cache) == len(entries)
+    assert dashboard_refresh.refresh(saved, cache) == len(entries)
     assert cache["wn2"] == entries["wn2"] and cache["station:1000"] == {"live": True}  # live keys untouched
-    assert de.refresh(tmp_path / "missing.json", {}) == 0
+    assert dashboard_refresh.refresh(tmp_path / "missing.json", {}) == 0
     (tmp_path / "other.json").write_text(json.dumps({"stations": []}))
     with pytest.raises(ValueError, match="no 'wn2' entry"):
-        de.refresh(tmp_path / "other.json", {})
+        dashboard_refresh.refresh(tmp_path / "other.json", {})
+
+
+def test_refresh_needs_only_the_standard_library():
+    """It runs in a slim image without polars or numpy (the first deploy failed on exactly that)."""
+    import subprocess
+    import sys
+
+    code = ("import sys; import forecast_correction.wn2.dashboard_refresh; "
+            "print(sorted(m for m in sys.modules if m.split('.')[0] in ('polars', 'numpy', 'torch', 'jax')))")
+    assert subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True).stdout.strip() == "[]"
 

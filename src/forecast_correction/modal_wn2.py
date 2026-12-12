@@ -179,7 +179,7 @@ refresh_image = modal.Image.debian_slim(python_version="3.12").add_local_python_
 @app.function(image=refresh_image, volumes={DATA: training}, schedule=modal.Period(days=1), timeout=10 * 60)
 def refresh_dashboard() -> int:
     from forecast_correction.config import DICT_NAME
-    from forecast_correction.wn2.dashboard_entries import refresh
+    from forecast_correction.wn2.dashboard_refresh import refresh
 
     n = refresh(Path(DATA) / "wn2" / "head" / "dashboard.json", modal.Dict.from_name(DICT_NAME, create_if_missing=True))
     print(f"rewrote {n} WN2 dashboard entries")

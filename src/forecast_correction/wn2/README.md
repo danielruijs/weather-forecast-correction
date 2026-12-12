@@ -20,6 +20,7 @@ uv run python -m forecast_correction.modal_wn2             # latents for every m
 | `model.py` | WN2-Mini, frozen, returning the mesh latents together with the +6 h forecast |
 | `feasibility.py` | the measurement run, the full-run estimate and the go / no-go verdict |
 | `extract.py` | latents for every snapshot, one file per month; `load()` reads them back |
+| `dashboard_entries.py`, `dashboard_refresh.py` | the dashboard's WN2 entries, and their daily rewrite (standard library only) |
 | `requirements.txt` | the WN2 environment (Modal image and local tests) |
 | `../modal_wn2.py` | the Modal app (own image: Python 3.12, JAX + CUDA, `weathernext` v0.3.0) |
 
