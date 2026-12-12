@@ -11,6 +11,10 @@ from forecast_correction.features.builder import LABELS
 from forecast_correction.models.predictions import to_predictions
 from forecast_correction.wn2 import dashboard_entries as de
 from forecast_correction.wn2 import dashboard_refresh
+from forecast_correction.wn2.runs import BASE, PATHS
+from forecast_correction.wn2.runs import LABELS as RUN_LABELS
+
+HEAD = "wn2_fhead_pca16_s0"  # best on validation in the report below (wn2_pca16_s0 is better on the test year only)
 
 
 @pytest.fixture
@@ -22,18 +26,22 @@ def setup(tmp_path):
     rng = np.random.default_rng(1)
     spread = np.nanstd(y, axis=0)
     preds = {}
-    for (label, rel), noise in ((de.BASE, 0.6), (de.HEAD, 0.5)):
+    for label, noise in ((BASE, 0.6), (HEAD, 0.5)):
+        rel = PATHS[label]
         pred = np.nan_to_num(y) + noise * spread * rng.normal(size=y.shape).astype(np.float32)
-        if label == de.HEAD[0]:
+        if label == HEAD:
             pred[:5] = np.nan  # the head lacks a few hours: both models must be scored without them
         rows = to_predictions(f, pred, label)
         (tmp_path / rel).mkdir(parents=True)
         rows.write_parquet(tmp_path / rel / "predictions_test.parquet")
         preds[label] = rows
-    report = {split: {"ranking": [{"model": "wn2_pca16_s0", "score": 0.2485}, {"model": "transformer", "score": 0.2468},
-                                  {"model": "raw", "score": 0.0}],
-                      "effect_of_latents": {"head_minus_control": [-0.0058, -0.005], "mean": -0.0054, "seed_spread_head": 0.0006, "seed_spread_control": 0.0003},
-                      "effect_of_pca16_latents": {"head_minus_control": [0.0017, 0.0005], "mean": 0.0011, "seed_spread_head": 0.0015, "seed_spread_control": 0.0003}}
+    ranking = {"val": [("wn2_fhead_pca16_s0", 0.2490), ("wn2_pca16_s0", 0.2485), ("transformer", 0.2468), ("raw", 0.0)],
+               "test": [("wn2_pca16_s0", 0.2480), ("wn2_fhead_pca16_s0", 0.2470), ("transformer", 0.2451), ("raw", 0.0)]}
+    effects = {"pca16": {"label": "Retrained, 16 PCs", "head_minus_control": [0.0017, 0.0005], "mean": 0.0011,
+                         "seed_spread_head": 0.0015, "seed_spread_control": 0.0003},
+               "all_512": {"label": "Retrained, all 512", "head_minus_control": [-0.0058, -0.005], "mean": -0.0054,
+                           "seed_spread_head": 0.0006, "seed_spread_control": 0.0003}}
+    report = {split: {"ranking": [{"model": m, "score": v} for m, v in ranking[split]], "effects": effects}
               for split in ("val", "test")}
     return tmp_path, report, preds, f
 
@@ -42,13 +50,15 @@ def test_entries(setup):
     models_dir, report, preds, f = setup
     e = de.build_entries(models_dir, report)
     w = e["wn2"]
-    assert [m["key"] for m in w["models"]] == ["transformer", "wn2_pca16_s0"]  # in LABELS order, only ranked ones
-    assert [m["shown"] for m in w["models"]] == [True, True] and w["models"][1]["val_score"] == 0.2485
-    assert w["effect"]["pca16"]["val"] == {"per_seed": [0.0017, 0.0005], "mean": 0.0011, "seed_spread": 0.0015}
+    assert w["head"] == HEAD and w["head_label"] == RUN_LABELS[HEAD]  # chosen on validation, not on the test year
+    assert [m["key"] for m in w["models"]] == ["transformer", "wn2_pca16_s0", "wn2_fhead_pca16_s0"]  # registry order, ranked ones
+    assert [m["shown"] for m in w["models"]] == [True, False, True]
+    assert w["effect"]["pca16"] == {"label": "Retrained, 16 PCs", "val": {"per_seed": [0.0017, 0.0005], "mean": 0.0011, "seed_spread": 0.0015},
+                                    "test": {"per_seed": [0.0017, 0.0005], "mean": 0.0011, "seed_spread": 0.0015}}
     assert w["stations"] == 3 and {k for k in e if k.startswith("wn2:station:")} == {f"wn2:station:{s}" for s in (1000, 1001, 1002)}
     # MAE of +1 h temperature over all stations, on the hours both models predict, recomputed by hand
     key = ["station_id", "issue_time", "variable", "horizon_h"]
-    b, h = (preds[k].filter((pl.col("variable") == "t2m") & (pl.col("horizon_h") == 1)) for k in (de.BASE[0], de.HEAD[0]))
+    b, h = (preds[k].filter((pl.col("variable") == "t2m") & (pl.col("horizon_h") == 1)) for k in (BASE, HEAD))
     # scored as metrics() scores (SCORED: err, pred_err and the raw forecast known), for both models
     ok = b.join(h.select(*key, pl.col("pred_err").alias("h")), on=key).filter(
         pl.col("h").is_not_nan() & pl.col("err").is_not_null() & pl.col("err").is_not_nan() & pl.col("pred_err").is_not_nan()

@@ -9,6 +9,12 @@
 **Feasibility:** one GPU container runs ``wn2.feasibility.run`` (what it measures: ``wn2/README.md``). Results go
 to ``/wn2/feasibility/<run_id>/`` on the training Volume and the report also to ``data/wn2/feasibility/<run_id>/``.
 
+**Head report and dashboard** (project image): ``wn2_report`` scores the heads (``/wn2/head/report.*``), then
+``wn2_dashboard`` writes the dashboard entries; ``refresh_dashboard`` rewrites them daily (slim image).
+
+    uv run modal run -m forecast_correction.modal_wn2::wn2_report
+    uv run modal run -m forecast_correction.modal_wn2::wn2_dashboard
+
 **Extraction:** one spawned call per month on the deployed app runs ``wn2.extract.extract_month`` → ``/wn2/latents/<version>/<YYYY-MM>.npz``
 (+ ``.json``) on the training Volume; months already there are skipped (``--force`` redoes them). The summary goes to
 ``data/wn2/latents/<version>/manifest.json`` locally. Weights are cached on the Volume under ``/pretrained/wn2/``.
@@ -162,6 +168,43 @@ def spawn_extraction(start: str = "", end: str = "", split: str = DEFAULT_SPLIT,
               f"waiting for reads {sum(r['read_wait_s'] for r in new) / n:.2f} s; {sum(r['wall_s'] for r in new) / 3600:.2f} container-hours")
     print(f"skipped (already done): {len(done) - len(new)}; failed: {len(failed)} {sorted(failed)} → {out / 'manifest.json'}")
 
+
+
+# The head report and the dashboard entries run in the project's environment (Python 3.14, polars), the same image
+# modal_train.py builds; they read the runs from the training Volume.
+project_image = (
+    modal.Image.debian_slim(python_version="3.14")
+    .uv_sync()
+    .env({"FC_DATA_DIR": DATA, "FC_GIT_COMMIT": _code_version() if modal.is_local() else ""})
+    .add_local_python_source("forecast_correction")
+)
+
+
+@app.function(image=project_image, volumes={DATA: training}, cpu=8, memory=96 * 1024, timeout=2 * 60 * 60)
+def wn2_report() -> str:
+    """Score the heads and their controls against the core candidates (``wn2/head_report.py``) → ``/wn2/head/report.*``."""
+    from forecast_correction.wn2.head_report import report
+
+    try:
+        report(Path(DATA) / HEAD_DIR)
+    finally:
+        training.commit()
+    return (Path(DATA) / HEAD_DIR / "report.md").read_text()
+
+
+@app.function(image=project_image, volumes={DATA: training}, cpu=4, memory=32 * 1024, timeout=60 * 60)
+def wn2_dashboard() -> dict:
+    """The offline evaluation into the dashboard cache ("wn2", "wn2:station:<id>"; contract in dashboard.py) and
+    ``/wn2/head/dashboard.json`` (what the daily refresh rewrites). Run after ``wn2_report``."""
+    from forecast_correction.config import DICT_NAME
+    from forecast_correction.wn2.dashboard_entries import build_entries
+
+    head = Path(DATA) / HEAD_DIR
+    entries = build_entries(Path(DATA) / "models", json.loads((head / "report.json").read_text()))
+    (head / "dashboard.json").write_text(json.dumps(entries, indent=2, allow_nan=False))
+    training.commit()
+    modal.Dict.from_name(DICT_NAME, create_if_missing=True).update(entries)
+    return {"keys": len(entries), "head": entries["wn2"]["head"], "stations": entries["wn2"]["stations"]}
 
 
 # Modal Dict entries expire after 7 days without reads or writes, and the hourly predictor rewrites only its own keys:

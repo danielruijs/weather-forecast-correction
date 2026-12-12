@@ -20,6 +20,7 @@ uv run python -m forecast_correction.modal_wn2             # latents for every m
 | `model.py` | WN2-Mini, frozen, returning the mesh latents together with the +6 h forecast |
 | `feasibility.py` | the measurement run, the full-run estimate and the go / no-go verdict |
 | `extract.py` | latents for every snapshot, one file per month; `load()` reads them back |
+| `runs.py` | the head study's runs: paths, labels and head/control pairs (report, dashboard and page read them) |
 | `dashboard_entries.py`, `dashboard_refresh.py` | the dashboard's WN2 entries, and their daily rewrite (standard library only) |
 | `requirements.txt` | the WN2 environment (Modal image and local tests) |
 | `../modal_wn2.py` | the Modal app (own image: Python 3.12, JAX + CUDA, `weathernext` v0.3.0) |
@@ -116,7 +117,7 @@ ERA5 cannot be the live input: even ERA5T arrives about 5–6 days late (ARCO-ER
 | | ERA5 (train / val / cal / test) | HRES open data (live) |
 |---|---|---|
 | source | ARCO-ERA5 0.25° on Google Cloud; WeatherBench2 1° copy until 2023-01-10 | ECMWF open data, IFS `oper` stream, step 0 of the 00/06/12/18 UTC runs (AWS, Azure, Google mirrors; `ecmwf-opendata` client) |
-| available | ERA5T ~5–6 days after, final ~2–3 months after | after ECMWF's real-time dissemination, roughly 7–9 h after the run's base time (to measure) |
+| available | ERA5T ~5–6 days after, final ~2–3 months after | step 0 at base + 7 h 34 min (00Z, 12Z) and base + 6 h 27 min (06Z, 18Z), measured below |
 | kept | the whole archive | the last ~12 runs (2–3 days): must be fetched every 6 h, like MEPS |
 | model behind it | reanalysis: one fixed IFS cycle, ~31 km, consistent over the years | operational analysis: the current IFS cycle, ~9 km, changes with upgrades |
 | grid | 0.25°, regridded by us to 1° | 0.25° (0.1° as well from 2026-10-20); same regrid |
@@ -126,7 +127,11 @@ ERA5 cannot be the live input: even ERA5T arrives about 5–6 days late (ARCO-ER
 Consequences for the head:
 
 - **Point-in-time rule.** Like a MEPS run (usable at `run_time + 3 h`), a latent is usable from
-  `base_time + L`, with L the HRES open-data delay (assume 9 h until measured). Training rows must use the newest
+  `base_time + L`, with L the HRES open-data delay. Measured on 2026-12-12 from the `Last-Modified` time of each
+  run's step-0 file (`data.ecmwf.int/forecasts/<day>/<HH>z/ifs/0p25/oper/`, all 14 runs still online, 9–12 Dec):
+  identical every day, step 0 appears at base + 7 h 34 min for 00Z and 12Z and base + 6 h 27 min for 06Z and 18Z.
+  So live a latent is usable from the next whole hour, at most 8 h after its base time; the 9 h used here is set by
+  ERA5 (below) and is conservative live. Training rows must use the newest
   latent with `base_time + L ≤ t`, even though ERA5 exists for every hour, so training never sees a fresher
   atmosphere than live would. The latent is then 9–15 h old at issue time. With ERA5 the delay must also be at least
   9 h for a second reason: its 12-hour assimilation windows let the 00Z and 12Z analyses use observations up to
@@ -248,15 +253,15 @@ uv run modal run --detach -m forecast_correction.modal_train::train_gpu --args \
     "fit wn2_transformer --months 2016-11:2024-11 --run-id pca16_s0 --param seed=0 --param latent_pcs=16"
 uv run modal run --detach -m forecast_correction.modal_train::train_gpu --args \
     "predict /data/models/wn2_transformer/pca16_s0 --split test --months 2025-10:2026-11"
-uv run modal run -m forecast_correction.modal_train::wn2_report     # → /wn2/head/report.{md,json} on the Volume
-uv run modal run -m forecast_correction.modal_train::wn2_dashboard  # → the dashboard cache ("wn2", "wn2:station:<id>")
+uv run modal run -m forecast_correction.modal_wn2::wn2_report     # → /wn2/head/report.{md,json} on the Volume
+uv run modal run -m forecast_correction.modal_wn2::wn2_dashboard  # → the dashboard cache ("wn2", "wn2:station:<id>")
 ```
 
 **On the dashboard.** The station page has a section "WeatherNext 2 extension (offline evaluation)" after "How the
 forecasts did": the validation/test scores of the Transformer and every WN2 run, the latents' effect per seed, and
 test-year MAE per horizon (raw MEPS, the Transformer, the WN2 head with 16 PCs) for the selected station and for all
 stations. It is an evaluation, not a live forecast: `wn2/dashboard_entries.py` builds the entries once from the
-stored test predictions and `modal_train::wn2_dashboard` writes them to the dashboard Dict (the hourly predictor's
+stored test predictions and `modal_wn2::wn2_dashboard` writes them to the dashboard Dict (the hourly predictor's
 `Dict.update` leaves them alone). Dict entries expire after 7 days without reads or writes, so
 `modal_wn2::refresh_dashboard` (daily, on the deployed WN2 app) rewrites them from the saved `dashboard.json`. Without the entries the page shows no section.
 
@@ -278,8 +283,8 @@ Deviations from #17:
   separately).
 - More than a head is trained: the whole Transformer is retrained with the latent branch. The paired controls
   isolate the latents' effect, which a head on a frozen Transformer would not.
-- The live HRES delay (9 h) is assumed from ECMWF's dissemination schedule, not measured; the point-in-time rule
-  depends on it.
+- The HRES delay was measured over 14 runs (9–12 Dec 2026; at most 7 h 34 min); a longer sample, or ECMWF changing its
+  dissemination schedule, would be worth rechecking before going live.
 - The dashboard section and its daily refresh were added on request; #17 asks only for an extension result.
 
 Runs (`/models/wn2_transformer/<id>`, commit `a62f7b8` / `f476334`, L40S, 16–30 min each):

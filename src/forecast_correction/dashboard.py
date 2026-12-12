@@ -18,13 +18,13 @@ Cache contract (Dict `forecast-correction-dashboard`), written by #13:
   - `timeline[]`: the +1 h forecasts of that window, as `recent_history` items (for the chart over time).
 - `"performance"`: the same `performance` over all stations, plus `"stations"`: how many were scored.
 
-WeatherNext 2 extension (#17), an offline evaluation written by `modal_train::wn2_dashboard` and refreshed daily
+WeatherNext 2 extension (#17), an offline evaluation written by `modal_wn2::wn2_dashboard` and refreshed daily
 by `modal_wn2::refresh_dashboard` (`wn2/dashboard_entries.py`), not by the hourly predictor; the page hides the
 section without it:
 
 - `"wn2"`: `about` (text), `splits` (`{"val", "test"}` date ranges), `head` / `head_label` (the WN2 run shown),
   `models[]` (`key`, `label`, `val_score`, `test_score`, `shown`; score = the selection rule's mean RMSE skill),
-  `effect` (`{"all_512" | "pca16": {"val" | "test": {"per_seed": [...], "mean", "seed_spread"}}}`: head − control),
+  `effect` (per arm of `wn2/runs.py`: `{"label", "val" | "test": {"per_seed": [...], "mean", "seed_spread"}}`: head − control),
   `test_by_horizon[]` (`horizon_h`, and per variable `{"n", "raw", "transformer", "wn2"}`: test-year MAE),
   `stations`, `generated_at`.
 - `"wn2:station:<station_id>"`: `{"station_id", "test_by_horizon": [...]}` for one station.
@@ -361,9 +361,9 @@ function wn2Section(k) {  // the WeatherNext 2 extension: an offline evaluation,
     WN2.models.map(m => "<tr><td>" + (m.shown ? "<b>" + esc(m.label) + "</b>" : esc(m.label)) + "</td><td>" + sc(m.val_score) + "</td><td>" + sc(m.test_score) + "</td></tr>").join("") +
     '</table></div><p class="note">Mean RMSE skill over the 8 outputs; higher is better. The validation year (' + esc(WN2.splits.val) + ") decides; the test year (" +
     esc(WN2.splits.test) + ") is reported only.</p>";
-  if (WN2.effect && (WN2.effect.pca16 || WN2.effect.all_512)) h += '<h4>Effect of the latents (head − control, per seed)</h4><div class="wide"><table><tr><th>Latents</th><th>Validation</th><th>Test year</th></tr>' +
-    [["pca16", "16 principal components"], ["all_512", "All 512"]].filter(([x]) => WN2.effect[x]).map(([x, l]) =>
-      "<tr><td>" + l + "</td><td>" + eff(WN2.effect[x], "val") + "</td><td>" + eff(WN2.effect[x], "test") + "</td></tr>").join("") + "</table></div>";
+  const effects = Object.values(WN2.effect || {});
+  if (effects.length) h += '<h4>Effect of the latents (head − control, per seed)</h4><div class="wide"><table><tr><th>Latents</th><th>Validation</th><th>Test year</th></tr>' +
+    effects.map(e => "<tr><td>" + esc(e.label) + "</td><td>" + eff(e, "val") + "</td><td>" + eff(e, "test") + "</td></tr>").join("") + "</table></div>";
   h += "<h4>Test-year average error, this station, " + v.unit + "</h4>" + (WN2_STATION ? wn2Table(WN2_STATION.test_by_horizon, k) : '<p class="pending">No WN2 evaluation for this station.</p>');
   h += "<h4>Test-year average error, all stations" + (WN2.stations ? " (" + WN2.stations + ")" : "") + ", " + v.unit + "</h4>" + wn2Table(WN2.test_by_horizon, k);
   return h + '<p class="note">WN2 head shown: ' + esc(WN2.head_label) + ". Hover a row for the number of hours scored.</p>";

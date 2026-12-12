@@ -1,7 +1,7 @@
 """Daily rewrite of the WN2 dashboard entries (#17): standard library only, so it runs in a slim image.
 
 Modal Dict entries expire after 7 days without reads or writes, and the hourly predictor rewrites only its own keys;
-``modal_wn2::refresh_dashboard`` calls ``refresh`` daily with the entries ``modal_train::wn2_dashboard`` saved.
+``modal_wn2::refresh_dashboard`` calls ``refresh`` daily with the entries ``modal_wn2::wn2_dashboard`` saved.
 """
 
 import json
