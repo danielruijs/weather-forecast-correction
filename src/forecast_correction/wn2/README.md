@@ -36,8 +36,11 @@ uv venv -p 3.12 .venv-wn2
 VIRTUAL_ENV=.venv-wn2 uv pip install -r src/forecast_correction/wn2/requirements.txt
 VIRTUAL_ENV=.venv-wn2 uv pip install --no-deps "git+https://github.com/google-deepmind/weathernext.git@v0.3.0"
 
-PYTHONPATH=src .venv-wn2/bin/python -m pytest tests/wn2 --confcutdir=tests/wn2   # minutes on CPU; downloads ~300 MB once
+for f in tests/wn2/test_*.py; do PYTHONPATH=src .venv-wn2/bin/python -m pytest $f --confcutdir=tests/wn2; done
 ```
+
+About 16 minutes on CPU; downloads ~300 MB once. Run the files one at a time: the whole folder in one process holds the
+model, the fake stores and several snapshots at once and needs more than 8 GB of RAM.
 
 `tests/wn2` runs everything offline against local zarr stores built from DeepMind's 1° sample input (`fakes.py`), with
 the real Mini_<2023 weights on CPU:
@@ -124,7 +127,9 @@ Consequences for the head:
 - **Point-in-time rule.** Like a MEPS run (usable at `run_time + 3 h`), a latent is usable from
   `base_time + L`, with L the HRES open-data delay (assume 9 h until measured). Training rows must use the newest
   latent with `base_time + L ≤ t`, even though ERA5 exists for every hour, so training never sees a fresher
-  atmosphere than live would. The latent is then 9–15 h old at issue time.
+  atmosphere than live would. The latent is then 9–15 h old at issue time. With ERA5 the delay must also be at least
+  9 h for a second reason: its 12-hour assimilation windows let the 00Z and 12Z analyses use observations up to
+  `s + 9 h`.
 - **Input shift.** HRES analyses are sharper and biased differently from ERA5. DeepMind fine-tuned the
   operational WN2 on HRES for this reason; the Mini README does not say whether the Mini checkpoints were.
   The feasibility run measures the effect on one 2022 snapshot with WeatherBench2's HRES analysis (`hres_t0`,
@@ -232,7 +237,9 @@ Checked on the downloaded files:
 `models/wn2_head.py`, model `wn2_transformer`: the selected Transformer (#10, `transformer/v1`'s config) with a third
 branch for the station's WN2 latent, joined before the final MLP. Everything else is the Transformer's: features,
 loss, early stopping on validation, refit. Issue time `t` gets the newest snapshot with `s + 9 h ≤ t` (the live HRES
-delay; it also keeps ERA5's analysis window before `t`). `use_latents=false` is exactly the Transformer: the control.
+delay). 9 h is also the smallest delay that keeps ERA5's assimilation window before `t`: ERA5 analyses in 12-hour
+4D-Var windows (09–21 and 21–09 UTC), so the 00Z and 12Z analyses use observations up to `s + 9 h`; the model refuses
+`latent_delay_h < 9`. `use_latents=false` is exactly the Transformer: the control.
 `latent_pcs=k` feeds the k leading whitened principal components of the training latents instead of all 512.
 
 ```
@@ -249,7 +256,8 @@ forecasts did": the validation/test scores of the Transformer and every WN2 run,
 test-year MAE per horizon (raw MEPS, the Transformer, the WN2 head with 16 PCs) for the selected station and for all
 stations. It is an evaluation, not a live forecast: `wn2/dashboard_entries.py` builds the entries once from the
 stored test predictions and `modal_train::wn2_dashboard` writes them to the dashboard Dict (the hourly predictor's
-`Dict.update` leaves them alone). Without the entries the page shows no section.
+`Dict.update` leaves them alone). Dict entries expire after 7 days without reads or writes, so
+`modal_wn2::refresh_dashboard` (daily, on the deployed WN2 app) rewrites them from the saved `dashboard.json`. Without the entries the page shows no section.
 
 **Protocol.** Plan §6 splits: train → 2023-11-22, early stopping and every choice on the validation year; the test
 year (2025-11-23 → 2026-11-22) is reported, never used to choose. Each variant is paired with a control of the same

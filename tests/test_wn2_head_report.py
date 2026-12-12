@@ -54,3 +54,14 @@ def test_effect():
     e = head_report.effect(s)
     assert e["head_minus_control"] == pytest.approx([0.015, 0.004]) and e["mean"] == pytest.approx(0.0095)
     assert e["seed_spread_head"] == pytest.approx(0.01) and e["seed_spread_control"] == pytest.approx(0.001)
+
+
+def test_markdown_shows_a_missing_cell_as_a_dash():
+    per = [{"model": m, "variable": "t2m", "horizon_h": 1, "n": 1, "mae": 0.5, "mae_raw": 1.0, "skill": 0.5, "skill_rmse": 0.4}
+           for m in ("transformer", "wn2_head_s0")]
+    per.append({"model": "transformer", "variable": "t2m", "horizon_h": 6, "n": 1, "mae": 0.9, "mae_raw": 1.2, "skill": 0.2, "skill_rmse": 0.2})
+    split = {"ranking": [{"model": "transformer", "score": 0.25, "n": 1}],
+             "effect_of_latents": {"head_minus_control": [0.0, 0.0], "mean": 0.0, "seed_spread_head": 0.0, "seed_spread_control": 0.0},
+             "per_output": per}
+    md = head_report.markdown({"val": split, "test": split})
+    assert "| t2m +6 h | 0.9000 | – |" in md  # wn2_head_s0 has no +6 h row

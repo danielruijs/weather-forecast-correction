@@ -1,6 +1,7 @@
 """The whole feasibility run (#17) end to end on CPU: fake stores, the real Mini weights, three stations."""
 
 import json
+from pathlib import Path
 from datetime import UTC, datetime, timedelta
 
 from . import fakes
@@ -109,3 +110,19 @@ def test_weights_cache(tmp_path, monkeypatch):
     monkeypatch.setattr(model.urllib.request, "urlopen", lambda *a, **k: pytest.fail("downloaded despite the cache"))
     size, params = model.Mini._load_params("2023", tmp_path)
     assert size == cached.stat().st_size and params
+
+
+def test_downloaded_weights_are_cached_atomically(tmp_path, monkeypatch):
+    """The download is written through a temporary file: the cache never holds a partial checkpoint."""
+    import io
+
+    blob = (fakes.CACHE / "WeatherNextCyclones_Mini_2023.npz").read_bytes()
+    monkeypatch.setattr(model.urllib.request, "urlopen", lambda *a, **k: io.BytesIO(blob))
+    replaced = []
+    real = model.os.replace
+    monkeypatch.setattr(model.os, "replace", lambda a, b: replaced.append((Path(a).name, Path(b).name)) or real(a, b))
+    size, params = model.Mini._load_params("2023", tmp_path)
+    assert size == len(blob) and params
+    assert replaced and replaced[0][1] == "WeatherNextCyclones_Mini_2023.npz" and replaced[0][0].endswith(".tmp")
+    assert sorted(f.name for f in tmp_path.iterdir()) == ["WeatherNextCyclones_Mini_2023.npz"]  # no temp file left
+

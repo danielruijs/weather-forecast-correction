@@ -6,9 +6,12 @@ With ``use_latents=false`` the model *is* the Transformer (same modules, same in
 the same seed), which makes it the control: the difference between the two is the latents' contribution.
 
 **Which latent a row gets.** Issue time ``t`` uses the newest snapshot ``s`` (00/06/12/18 UTC) with
-``s + latent_delay_h ≤ t``: the delay of ECMWF's open HRES analysis live (assumed 9 h; ``wn2/README.md``). It also
-keeps ERA5's analysis window (observations up to ``s + 3 h``) before ``t``. A row without a latent (outside the
-extracted span, or a station that has none) gets zeros and a 0 "present" flag.
+``s + latent_delay_h ≤ t``: the delay of ECMWF's open HRES analysis live (assumed 9 h; ``wn2/README.md``). It must
+also keep ERA5's assimilation window before ``t``: ERA5 analyses in 12-hour 4D-Var windows (09–21 and 21–09 UTC), so
+the 00Z and 12Z analyses use observations up to ``s + 9 h`` (06Z and 18Z up to ``s + 3 h``). 9 h is therefore the
+smallest leak-free delay, and the model refuses less. At 9 h the latent can reflect the observation at ``t`` itself
+(the end of the window), one hour past the features (``t − 1 h``); labels start at ``t + 1 h``. A row without a latent
+(outside the extracted span, or a station that has none) gets zeros and a 0 "present" flag.
 
 **Inputs.** Latents are normalised per dimension with means/stds of the training rows' latents, kept in the
 checkpoint. With ``latent_pcs`` = k > 0 they are then projected on their k leading principal components (fitted on
@@ -30,6 +33,7 @@ from forecast_correction.features.builder import Features
 from forecast_correction.models.sequence import SequenceConfig, SequenceModel
 
 SNAPSHOT_NS = 6 * 3600 * 10**9
+MIN_DELAY_H = 9  # ERA5's 12-hour assimilation windows reach s + 9 h for the 00Z and 12Z analyses
 _TABLES: dict[str, tuple[np.ndarray, np.ndarray, np.ndarray]] = {}  # path → (times ns, station ids, latents f16)
 
 
@@ -85,6 +89,9 @@ class WN2TransformerModel(SequenceModel):
 
     def __init__(self, config=None, **overrides: Any) -> None:
         super().__init__(config, **overrides)
+        if self.config.use_latents and self.config.latent_delay_h < MIN_DELAY_H:
+            raise ValueError(f"latent_delay_h={self.config.latent_delay_h}: under {MIN_DELAY_H} h the ERA5 latent has assimilated "
+                             "observations after the issue time")
         self.latent_mean: list[float] | None = None
         self.latent_std: list[float] | None = None
         self.latent_pca: list[list[float]] | None = None  # (k, d) components, rows scaled by 1 / their std

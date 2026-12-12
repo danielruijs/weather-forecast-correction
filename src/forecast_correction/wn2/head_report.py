@@ -76,7 +76,6 @@ def markdown(r: dict) -> str:
         d = r[split]
         lines += [f"### {title}", "", "| rank | model | score (mean RMSE skill, 8 outputs) |", "|---|---|---|"]
         lines += [f"| {i + 1} | {x['model']} | {x['score']:.4f} |" for i, x in enumerate(d["ranking"])]
-        e = d["effect_of_latents"]
         for key, name in (("effect_of_latents", "All 512 latents"), ("effect_of_pca16_latents", "16 principal components")):
             if key in d:
                 e = d[key]
@@ -90,6 +89,7 @@ def markdown(r: dict) -> str:
                .with_columns(out=pl.col("variable") + " +" + pl.col("horizon_h").cast(pl.String) + " h")
                .pivot(on="model", index=["variable", "horizon_h", "out"], values="mae").sort("variable", "horizon_h"))
         lines += ["MAE per output (°C, mm/h):", "", "| output | " + " | ".join(want) + " |", "|---|" + "---|" * len(want)]
-        lines += [f"| {row['out']} | " + " | ".join(f"{row[w]:.4f}" for w in want) + " |" for row in tab.iter_rows(named=True)]
+        cell = lambda v: "–" if v is None else f"{v:.4f}"  # noqa: E731  (a model without rows for an output)
+        lines += [f"| {row['out']} | " + " | ".join(cell(row.get(w)) for w in want) + " |" for row in tab.iter_rows(named=True)]
         lines.append("")
     return "\n".join(lines)

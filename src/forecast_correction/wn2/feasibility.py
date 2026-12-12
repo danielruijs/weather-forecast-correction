@@ -161,83 +161,85 @@ def run(issue: datetime, stations: list[dict], out_dir: Path, *, split: str = DE
     if not (45 < np.abs(m.node_lat).max() <= 90 and 180 < m.node_lon.max() < 360):
         raise ValueError(f"mesh latitudes are not in degrees: {report['model']['node_lat_range']}")
 
-    # 2. the snapshot
     reader = era5.Reader(stores.era5)
     readers = [reader]
-    n0, start = net_bytes(), time.perf_counter()
-    snap = reader.snapshot(times, m.target_only_variables)
-    report["era5"] = {"times": [x.isoformat() for x in times], "regridded": reader.regrid, "read_bytes": net_bytes() - n0,
-                      "wall_s": time.perf_counter() - start, **{f"{k}_s": v for k, v in reader.seconds.items()}}
-    report["era5"]["bytes_per_time"] = report["era5"]["read_bytes"] / len(times)
+    try:
+        # 2. the snapshot
+        n0, start = net_bytes(), time.perf_counter()
+        snap = reader.snapshot(times, m.target_only_variables)
+        report["era5"] = {"times": [x.isoformat() for x in times], "regridded": reader.regrid, "read_bytes": net_bytes() - n0,
+                          "wall_s": time.perf_counter() - start, **{f"{k}_s": v for k, v in reader.seconds.items()}}
+        report["era5"]["bytes_per_time"] = report["era5"]["read_bytes"] / len(times)
 
-    # 3. forward pass: the first call compiles, the second is the steady cost per snapshot
-    batch = m.split_batch(snap)
-    first = m.run(*batch)
-    second = m.run(*batch)
-    report["forward"] = {"first_s": first.seconds, "steady_s": second.seconds, "gpu_peak_bytes": model.gpu_peak_bytes(),
-                         "host_peak_rss_bytes": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * (1 if _is_mac() else 1024),
-                         "latent_shape": list(second.latents.shape),
-                         "latents_deterministic": bool(np.array_equal(first.latents, second.latents)),
-                         "latents_run_to_run": latent_diff(first.latents, second.latents),
-                         "latents_finite": bool(np.isfinite(second.latents).all())}
-    report["forecast_rmse_6h"] = _forecast_checks(second.forecast, snap)
+        # 3. forward pass: the first call compiles, the second is the steady cost per snapshot
+        batch = m.split_batch(snap)
+        first = m.run(*batch)
+        second = m.run(*batch)
+        report["forward"] = {"first_s": first.seconds, "steady_s": second.seconds, "gpu_peak_bytes": model.gpu_peak_bytes(),
+                             "host_peak_rss_bytes": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * (1 if _is_mac() else 1024),
+                             "latent_shape": list(second.latents.shape),
+                             "latents_deterministic": bool(np.array_equal(first.latents, second.latents)),
+                             "latents_run_to_run": latent_diff(first.latents, second.latents),
+                             "latents_finite": bool(np.isfinite(second.latents).all())}
+        report["forecast_rmse_6h"] = _forecast_checks(second.forecast, snap)
 
-    # 4. station latents: k nearest nodes, inverse-distance weighted; plus every node in the Sweden box
-    ids = np.array([s["station_id"] for s in stations])
-    idx, w, dist = grid.nearest_nodes(m.node_lat, m.node_lon, [s["lat"] for s in stations], [s["lon"] for s in stations], k=K_NODES)
-    lon360 = m.node_lon % 360
-    box = np.where((m.node_lat >= SWEDEN[0]) & (m.node_lat <= SWEDEN[1]) & (lon360 >= SWEDEN[2]) & (lon360 <= SWEDEN[3]))[0]
-    ours = grid.combine(second.latents, idx, w)
-    report["stations"] = {"n": len(ids), "k": K_NODES, "region_nodes": len(box),
-                          "nearest_node_km": {"median": float(np.median(dist[:, 0])), "max": float(dist[:, 0].max())}}
-    arrays = {"station_id": ids, "node_index": idx, "node_weight": w, "node_km": dist, "region_node_index": box,
-              "region_node_lat": m.node_lat[box], "region_node_lon": m.node_lon[box],
-              "station_latents": ours.astype(np.float16), "region_latents": second.latents[box].astype(np.float16)}
+        # 4. station latents: k nearest nodes, inverse-distance weighted; plus every node in the Sweden box
+        ids = np.array([s["station_id"] for s in stations])
+        idx, w, dist = grid.nearest_nodes(m.node_lat, m.node_lon, [s["lat"] for s in stations], [s["lon"] for s in stations], k=K_NODES)
+        lon360 = m.node_lon % 360
+        box = np.where((m.node_lat >= SWEDEN[0]) & (m.node_lat <= SWEDEN[1]) & (lon360 >= SWEDEN[2]) & (lon360 <= SWEDEN[3]))[0]
+        ours = grid.combine(second.latents, idx, w)
+        report["stations"] = {"n": len(ids), "k": K_NODES, "region_nodes": len(box),
+                              "nearest_node_km": {"median": float(np.median(dist[:, 0])), "max": float(dist[:, 0].max())}}
+        arrays = {"station_id": ids, "node_index": idx, "node_weight": w, "node_km": dist, "region_node_index": box,
+                  "region_node_lat": m.node_lat[box], "region_node_lon": m.node_lon[box],
+                  "station_latents": ours.astype(np.float16), "region_latents": second.latents[box].astype(np.float16)}
 
-    # 5. how far the station latents move with other inputs. Scale: the latents 6 h earlier (real weather
-    # change). Inputs: 1° ERA5 from WeatherBench2 (our regrid vs theirs) and the HRES analysis (the live input).
-    lat = snap["lat"].values
+        # 5. how far the station latents move with other inputs. Scale: the latents 6 h earlier (real weather
+        # change). Inputs: 1° ERA5 from WeatherBench2 (our regrid vs theirs) and the HRES analysis (the live input).
+        lat = snap["lat"].values
 
-    def compare(other_snap, label: str) -> dict:
-        res = {"fields_rmse_over_std": {}}
-        for var in era5.LEVEL_VARS + era5.SURFACE_VARS:
-            a, b = snap[var].isel(batch=0, time=1).values, other_snap[var].isel(batch=0, time=1).values
-            res["fields_rmse_over_std"][var] = grid.weighted_rmse(b, a, lat) / float(np.nanstd(a))
-        out = m.run(*m.split_batch(other_snap))
-        res["forecast_rmse_6h"] = _forecast_checks(out.forecast, snap)  # always against the main store's t + 6 h
-        other = grid.combine(out.latents, idx, w)
-        res["station_latents"] = latent_diff(ours, other)
-        arrays[f"station_latents_{label}"] = other.astype(np.float16)
-        return res
+        def compare(other_snap, label: str) -> dict:
+            res = {"fields_rmse_over_std": {}}
+            for var in era5.LEVEL_VARS + era5.SURFACE_VARS:
+                a, b = snap[var].isel(batch=0, time=1).values, other_snap[var].isel(batch=0, time=1).values
+                res["fields_rmse_over_std"][var] = grid.weighted_rmse(b, a, lat) / float(np.nanstd(a))
+            out = m.run(*m.split_batch(other_snap))
+            res["forecast_rmse_6h"] = _forecast_checks(out.forecast, snap)  # always against the main store's t + 6 h
+            other = grid.combine(out.latents, idx, w)
+            res["station_latents"] = latent_diff(ours, other)
+            arrays[f"station_latents_{label}"] = other.astype(np.float16)
+            return res
 
-    earlier = m.run(*m.split_batch(reader.snapshot([x - STEP for x in times], m.target_only_variables)))
-    report["comparisons"] = {"era5_6h_earlier": {"station_latents": latent_diff(ours, grid.combine(earlier.latents, idx, w))}}
-    if compare_wb2 and times[-1] <= stores.wb2_end:
-        wb = era5.Reader(stores.wb2)
-        readers.append(wb)
-        n0 = net_bytes()
-        snap_wb = wb.snapshot(times, m.target_only_variables)
-        report["comparisons"]["wb2_1deg"] = {"bytes_per_time": (net_bytes() - n0) / len(times), **compare(snap_wb, "wb2")}
-    if compare_hres and times[-1] <= stores.hres_end:
-        hres = era5.Reader(stores.hres)
-        readers.append(hres)
-        n0 = net_bytes()
-        snap_hres = hres.snapshot(times, m.target_only_variables, fallback=reader, fallback_lag=SST_LAG)
-        report["comparisons"]["hres_analysis"] = {"from_era5": list(hres.borrowed), "sst_lag_days": SST_LAG.days,
-                                                  "bytes_per_time": (net_bytes() - n0) / len(times),
-                                                  **compare(snap_hres, "hres")}
+        earlier = m.run(*m.split_batch(reader.snapshot([x - STEP for x in times], m.target_only_variables)))
+        report["comparisons"] = {"era5_6h_earlier": {"station_latents": latent_diff(ours, grid.combine(earlier.latents, idx, w))}}
+        if compare_wb2 and times[-1] <= stores.wb2_end:
+            wb = era5.Reader(stores.wb2)
+            readers.append(wb)
+            n0 = net_bytes()
+            snap_wb = wb.snapshot(times, m.target_only_variables)
+            report["comparisons"]["wb2_1deg"] = {"bytes_per_time": (net_bytes() - n0) / len(times), **compare(snap_wb, "wb2")}
+        if compare_hres and times[-1] <= stores.hres_end:
+            hres = era5.Reader(stores.hres)
+            readers.append(hres)
+            n0 = net_bytes()
+            snap_hres = hres.snapshot(times, m.target_only_variables, fallback=reader, fallback_lag=SST_LAG)
+            report["comparisons"]["hres_analysis"] = {"from_era5": list(hres.borrowed), "sst_lag_days": SST_LAG.days,
+                                                      "bytes_per_time": (net_bytes() - n0) / len(times),
+                                                      **compare(snap_hres, "hres")}
 
-    # 6. the full run, and the go / no-go
-    wb2 = report["comparisons"].get("wb2_1deg")
-    report["full_run_estimate"] = estimate(
-        bytes_per_time=report["era5"]["bytes_per_time"],
-        read_s_per_time=(report["era5"]["fetch_s"] + report["era5"]["regrid_s"]) / len(times),
-        forward_s=second.seconds, n_stations=len(ids), n_region=len(box), width=second.latents.shape[1],
-        wb2_bytes_per_time=wb2["bytes_per_time"] if wb2 else None, wb2_end=stores.wb2_end)
-    report["verdict"] = verdict(report)
+        # 6. the full run, and the go / no-go
+        wb2 = report["comparisons"].get("wb2_1deg")
+        report["full_run_estimate"] = estimate(
+            bytes_per_time=report["era5"]["bytes_per_time"],
+            read_s_per_time=(report["era5"]["fetch_s"] + report["era5"]["regrid_s"]) / len(times),
+            forward_s=second.seconds, n_stations=len(ids), n_region=len(box), width=second.latents.shape[1],
+            wb2_bytes_per_time=wb2["bytes_per_time"] if wb2 else None, wb2_end=stores.wb2_end)
+        report["verdict"] = verdict(report)
 
-    for r in readers:
-        r.close()
+    finally:  # also when a step fails (e.g. an unpublished hour): no thread pools left behind
+        for r in readers:
+            r.close()
     np.savez_compressed(out_dir / "latents.npz", **arrays)
     (out_dir / "report.json").write_text(json.dumps(report, indent=2))
     return report

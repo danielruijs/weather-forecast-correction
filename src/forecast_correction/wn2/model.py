@@ -16,6 +16,7 @@ array out of a scan would fail. FGN conditions on a 32-number noise vector per f
 import contextlib
 import dataclasses
 import io
+import os
 import time
 import urllib.request
 from pathlib import Path
@@ -97,9 +98,11 @@ class Mini:
         else:
             with urllib.request.urlopen(WEIGHTS_URL.format(split=split)) as r:
                 blob = r.read()
-            if path:
+            if path:  # atomically: up to 20 containers share this cache, and a half-written file would stick
                 path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_bytes(blob)
+                tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+                tmp.write_bytes(blob)
+                os.replace(tmp, path)
         return len(blob), checkpoint.load(io.BytesIO(blob), fgn.CheckPoint).params
 
     def _mesh_nodes(self) -> tuple[np.ndarray, np.ndarray]:

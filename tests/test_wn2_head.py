@@ -176,3 +176,11 @@ def test_principal_components(feats, tmp_path):
     m.save(tmp_path / "model")
     wn2_head._TABLES.clear()
     np.testing.assert_array_equal(load_model(tmp_path / "model").predict(val), m.predict(val))
+
+
+def test_delay_under_nine_hours_is_refused(tmp_path):
+    """ERA5's 12-hour assimilation windows reach s + 9 h (00Z, 12Z): a shorter delay would leak observations after t."""
+    with pytest.raises(ValueError, match="after the issue time"):
+        wn2_head.WN2TransformerModel(latents_dir=str(tmp_path), latent_delay_h=6)
+    wn2_head.WN2TransformerModel(latents_dir=str(tmp_path), latent_delay_h=9)
+    wn2_head.WN2TransformerModel(use_latents=False, latent_delay_h=0)  # the control never reads latents

@@ -131,6 +131,8 @@ def spawn_extraction(start: str = "", end: str = "", split: str = DEFAULT_SPLIT,
 
     stations = pl.read_parquet(SMHI_DIR / "stations.parquet").select("station_id", "lat", "lon").to_dicts()
     todo = [m for m in extract.months() if (not start or m >= start) and (not end or m <= end)]
+    if not todo:
+        raise SystemExit(f"no months between {start or 'the start'} and {end or 'the end'} in {extract.months()[0]} … {extract.months()[-1]}")
     print(f"{len(todo)} months {todo[0]} … {todo[-1]}, {len(stations)} stations, version {extract.version_name(split)}", flush=True)
     worker = modal.Cls.from_name(app.name, "Extractor")(split=split)
     calls = {m: worker.month.spawn(m, stations, force) for m in todo}
@@ -167,3 +169,19 @@ if __name__ == "__main__":
     ap.add_argument("--force", action="store_true")
     a = ap.parse_args()
     spawn_extraction(a.start, a.end, a.split, a.force)
+
+
+# Modal Dict entries expire after 7 days without reads or writes, and the hourly predictor rewrites only its own keys:
+# rewrite the WN2 entries daily from the copy wn2_dashboard saved. No GPU, no JAX: a slim image.
+refresh_image = modal.Image.debian_slim(python_version="3.12").add_local_python_source("forecast_correction")
+
+
+@app.function(image=refresh_image, volumes={DATA: training}, schedule=modal.Period(days=1), timeout=10 * 60)
+def refresh_dashboard() -> int:
+    from forecast_correction.config import DICT_NAME
+    from forecast_correction.wn2.dashboard_entries import refresh
+
+    n = refresh(Path(DATA) / "wn2" / "head" / "dashboard.json", modal.Dict.from_name(DICT_NAME, create_if_missing=True))
+    print(f"rewrote {n} WN2 dashboard entries")
+    return n
+

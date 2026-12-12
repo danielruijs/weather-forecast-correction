@@ -68,3 +68,19 @@ def test_entries(setup):
     assert finite(e) and json.loads(json.dumps(e, allow_nan=False)) == e
     st = e["wn2:station:1000"]
     assert st["station_id"] == "1000" and len(st["test_by_horizon"]) == 4
+
+
+def test_refresh(setup, tmp_path):
+    """The daily refresh writes the saved entries back, and refuses a file that is not them."""
+    models_dir, report, _, _ = setup
+    entries = de.build_entries(models_dir, report)
+    saved = tmp_path / "dashboard.json"
+    saved.write_text(json.dumps(entries, allow_nan=False))
+    cache = {"station:1000": {"live": True}}
+    assert de.refresh(saved, cache) == len(entries)
+    assert cache["wn2"] == entries["wn2"] and cache["station:1000"] == {"live": True}  # live keys untouched
+    assert de.refresh(tmp_path / "missing.json", {}) == 0
+    (tmp_path / "other.json").write_text(json.dumps({"stations": []}))
+    with pytest.raises(ValueError, match="no 'wn2' entry"):
+        de.refresh(tmp_path / "other.json", {})
+

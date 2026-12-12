@@ -355,7 +355,7 @@ function wn2Section(k) {  // the WeatherNext 2 extension: an offline evaluation,
   if (!WN2) return "";
   const v = VARS[k], sc = x => x == null ? "–" : (+x).toFixed(4);
   const eff = (e, split) => !e || !e[split] ? "–" : e[split].per_seed.map(x => x == null ? "–" : sgn(x, 4)).join(", ") +
-    " <small>(seed spread " + sc(e[split].seed_spread) + ")</small>";
+    "<br><small>seed spread " + sc(e[split].seed_spread) + "</small>";
   let h = '<h3>WeatherNext 2 extension (offline evaluation)</h3><p class="note">' + esc(WN2.about) + "</p>";
   h += '<h4>Scores</h4><div class="wide"><table><tr><th>Model</th><th>Validation</th><th>Test year</th></tr>' +
     WN2.models.map(m => "<tr><td>" + (m.shown ? "<b>" + esc(m.label) + "</b>" : esc(m.label)) + "</td><td>" + sc(m.val_score) + "</td><td>" + sc(m.test_score) + "</td></tr>").join("") +

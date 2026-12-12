@@ -8,6 +8,9 @@ with ``Dict.update``, so these keys stay until replaced.
   effect (head − control per seed), and test-year MAE per horizon over all stations;
 - ``"wn2:station:<station_id>"``: the same MAE table for one station.
 
+Modal Dict entries expire after 7 days without reads or writes, and the hourly predictor rewrites only its own keys,
+so ``refresh`` rewrites these daily from the saved ``dashboard.json`` (``modal_wn2::refresh_dashboard``).
+
 MAE compares raw MEPS, the selected Transformer and the WN2 head on the same hours (where both models predict and
 the outcome is known). Numbers are finite or null (JSON has no NaN).
 """
@@ -48,7 +51,7 @@ def _common_rows(models_dir: Path) -> pl.DataFrame:
         parts.append(rows.filter(pl.col("pred_err").is_not_null() & pl.col("pred_err").is_not_nan()
                                  & pl.col("err").is_not_null() & pl.col("err").is_not_nan()))
     both = parts[0].select(key).join(parts[1].select(key), on=key, how="inner")
-    return pl.concat([p.join(both, on=key, how="semi") for p in parts])
+    return pl.concat([p.join(both, on=key, how="semi") for p in parts], how="diagonal_relaxed")  # a calibrated run has lower/upper
 
 
 def _by_horizon(m: pl.DataFrame) -> list[dict]:
@@ -92,3 +95,16 @@ def build_entries(models_dir: Path, report: dict, now: datetime | None = None) -
     for (sid,), m in per_station.group_by(["station_id"]):
         entries[f"wn2:station:{sid}"] = {"station_id": str(sid), "test_by_horizon": _by_horizon(m)}
     return entries
+
+
+def refresh(path: Path, cache) -> int:
+    """Write the saved entries (``build_entries``' output as JSON) into ``cache`` again; 0 if there are none."""
+    import json
+
+    if not path.exists():
+        return 0
+    entries = json.loads(path.read_text())
+    if "wn2" not in entries:
+        raise ValueError(f"{path} has no 'wn2' entry; not the WN2 dashboard entries")
+    cache.update(entries)
+    return len(entries)
