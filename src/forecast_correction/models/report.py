@@ -9,6 +9,8 @@ plan's three figures (§8). Reads ``metrics_test.parquet`` of every candidate an
     station_week.png         one station-week: observed, raw MEPS, corrected forecast with its 90 % interval
     station_week_precip.png  the same for precipitation, in that station's rainiest week with no missing observations
     station_map.png          per-station MAE improvement of the final model over raw MEPS
+
+``yearly_updates_figure`` draws the fourth figure, yearly_updates.png, from ``fc-train yearly`` (#16).
 """
 
 from __future__ import annotations
@@ -137,6 +139,39 @@ def mae_by_horizon(t: pl.DataFrame, path: Path, period: str = "test year") -> No
         color=INK, x=0.01, ha="left", fontsize=11,
     )
     fig.tight_layout(rect=(0, 0.06, 1, 1))  # room for the legend below the plots
+    fig.savefig(path, facecolor="white")
+    plt.close(fig)
+
+
+def yearly_updates_figure(mae: pl.DataFrame, path: Path, model: str = "the selected model") -> None:
+    """Plan §6 checkpoint curve: test-year MAE per horizon against years of training data (``yearly_mae.parquet``);
+    raw MEPS (the same hours for every checkpoint) dashed."""
+    import matplotlib.pyplot as plt
+
+    fig, axes = plt.subplots(1, len(PANELS), figsize=(15, 4), dpi=150)
+    for ax, (variable, wet, title) in zip(axes, PANELS, strict=True):
+        metric = "mae_wet" if wet else "mae"
+
+        for slot, horizon in enumerate(HORIZONS):
+            horizon_rows = mae.filter((pl.col("variable") == variable) & (pl.col("horizon_h") == horizon)).sort("years")
+            ax.plot(horizon_rows["years"], horizon_rows[metric], color=SLOTS[slot], marker="o", markersize=4,
+                    label=f"+{horizon} h")
+            ax.axhline(horizon_rows[f"{metric}_raw"][-1], color=SLOTS[slot], linestyle="--", linewidth=0.8, alpha=0.6)
+
+        ax.set_xlabel("years of training data", color=INK_2)
+        ax.set_ylabel(f"MAE ({UNITS[variable]})", color=INK_2)
+        ax.set_title(title, color=INK, loc="left", fontsize=11)
+        _style(ax)
+
+    fig.legend(*axes[0].get_legend_handles_labels(), frameon=False, fontsize=8, ncols=len(HORIZONS),
+               loc="lower center", labelcolor=INK)
+    fig.suptitle(
+        f"Test-year MAE of {model} after each yearly update (lower is better; dashed: raw MEPS)\n"
+        f"training cutoffs {mae['cutoff'].min()[:10]} … {mae['cutoff'].max()[:10]}",
+        color=INK, x=0.01, ha="left", fontsize=11,
+    )
+
+    fig.tight_layout(rect=(0, 0.06, 1, 1))
     fig.savefig(path, facecolor="white")
     plt.close(fig)
 
