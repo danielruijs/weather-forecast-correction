@@ -109,7 +109,9 @@ def _encode(seq: np.ndarray, head: np.ndarray, norm: Normaliser) -> tuple[np.nda
     return s.astype(np.float32), h.astype(np.float32)
 
 
-def _build_net(encoder: str, n_seq: int, n_head: int, cfg: SequenceConfig):
+def _build_net(encoder: str, n_seq: int, n_head: int, cfg: SequenceConfig, n_extra: int = 0, extra_hidden: int = 64):
+    """The encoder + head net. ``n_extra`` > 0 adds a third branch for an extra per-sample vector (the WN2
+    latents, ``wn2_head.py``); with 0 the modules, their order and so their initialisation are unchanged."""
     import torch
     from torch import nn
 
@@ -146,14 +148,22 @@ def _build_net(encoder: str, n_seq: int, n_head: int, cfg: SequenceConfig):
             self.encoder = LSTMEncoder() if encoder == "lstm" else TransformerEncoder()
             self.head_in = nn.Sequential(nn.Linear(n_head, cfg.head_hidden), nn.GELU())
             self.out = nn.Sequential(
-                nn.Linear(cfg.d_model + cfg.head_hidden, cfg.head_hidden),
+                nn.Linear(cfg.d_model + cfg.head_hidden + (extra_hidden if n_extra else 0), cfg.head_hidden),
                 nn.GELU(),
                 nn.Dropout(cfg.dropout),
                 nn.Linear(cfg.head_hidden, len(LABELS)),
             )
+            if n_extra:  # created last, so the modules above initialise exactly as without it
+                self.extra_in = nn.Sequential(
+                    nn.Linear(n_extra, 2 * extra_hidden), nn.GELU(), nn.Dropout(cfg.dropout),
+                    nn.Linear(2 * extra_hidden, extra_hidden), nn.GELU(),
+                )
 
-        def forward(self, seq, head):
-            return self.out(torch.cat([self.encoder(seq), self.head_in(head)], dim=-1))
+        def forward(self, seq, head, extra=None):
+            parts = [self.encoder(seq), self.head_in(head)]
+            if extra is not None:
+                parts.append(self.extra_in(extra))
+            return self.out(torch.cat(parts, dim=-1))
 
     return Net()
 
@@ -170,9 +180,19 @@ class SequenceModel(Model):
         self.norm: Normaliser | None = None
         self.net = None
         self.history: list[dict[str, float]] = []
+        self.extra = None  # see "an optional extra per-sample input"
 
     def _inputs(self, f: Features) -> tuple[np.ndarray, np.ndarray]:
         return _encode(f.seq, matrix(f.table, self.head_cols), self.norm)
+
+    # --- an optional extra per-sample input ---------------------------------------------------------
+    # ``self.extra`` (None here; the WN2 head sets one) is an object with ``width`` (inputs per sample), ``hidden``
+    # (its branch's size), ``prepare(train)``, ``rows(f)`` (one index per row), ``batch(rows, device)`` (a float
+    # tensor) and ``state()`` / ``load_state(ckpt)`` (what the checkpoint keeps). Without it nothing changes.
+
+    def _net(self, n_seq: int, n_head: int):
+        e = self.extra
+        return _build_net(self.encoder, n_seq, n_head, self.config, e.width if e else 0, e.hidden if e else 64)
 
     def _targets(self, f: Features) -> np.ndarray:
         y = f.table.select(pl.col(LABELS).cast(pl.Float32)).to_numpy()
@@ -203,12 +223,16 @@ class SequenceModel(Model):
         self.norm = Normaliser.fit(train.seq, head, y_raw)
         X_seq, X_head = _encode(train.seq, head, self.norm)
         Y = self._targets(train)
+        if self.extra is not None:
+            self.extra.prepare(train)
+        extra_rows = self.extra.rows(train) if self.extra is not None else None
         has_val = val is not None and val.table.height > 0 and not np.isnan(self._targets(val)).all()
         if has_val:
             V_seq, V_head = self._inputs(val)
             VY = self._targets(val)
+            val_extra_rows = self.extra.rows(val) if self.extra is not None else None
 
-        self.net = _build_net(self.encoder, X_seq.shape[-1], X_head.shape[-1], cfg).to(device)
+        self.net = self._net(X_seq.shape[-1], X_head.shape[-1]).to(device)
         opt = torch.optim.AdamW(self.net.parameters(), lr=cfg.lr, weight_decay=cfg.weight_decay)
         sched = torch.optim.lr_scheduler.ReduceLROnPlateau(opt, factor=0.5, patience=max(1, cfg.patience // 2))
         rng = np.random.default_rng(cfg.seed)
@@ -229,7 +253,7 @@ class SequenceModel(Model):
             total, count = 0.0, 0
             for i in range(0, len(order), cfg.batch_size):
                 b = order[i : i + cfg.batch_size]
-                loss, n = self._loss(X_seq[b], X_head[b], Y[b], device)
+                loss, n = self._loss(X_seq[b], X_head[b], Y[b], device, None if extra_rows is None else extra_rows[b])
                 if n == 0:
                     continue
                 opt.zero_grad()
@@ -240,7 +264,7 @@ class SequenceModel(Model):
                 count += n
             row = {"epoch": epoch, "lr": lr, "train_loss": total / max(count, 1)}
             if has_val:
-                row["val_loss"] = self._evaluate(V_seq, V_head, VY, device)
+                row["val_loss"] = self._evaluate(V_seq, V_head, VY, device, val_extra_rows)
                 sched.step(row["val_loss"])
                 if row["val_loss"] < best[0]:
                     best = (row["val_loss"], epoch, {k: v.detach().cpu().clone() for k, v in self.net.state_dict().items()})
@@ -260,21 +284,23 @@ class SequenceModel(Model):
             "n_params": n_params,
             "n_seq_channels": X_seq.shape[-1],
             "n_head_inputs": X_head.shape[-1],
+            "n_extra_inputs": self.extra.width if self.extra is not None else 0,
             "train_seconds": round(time.perf_counter() - t_start, 2),
             "history": self.history,
         }
 
-    def _loss(self, seq: np.ndarray, head: np.ndarray, y: np.ndarray, device):
+    def _loss(self, seq: np.ndarray, head: np.ndarray, y: np.ndarray, device, extra: np.ndarray | None = None):
         import torch
 
         target = torch.from_numpy(y).to(device)
         known = ~torch.isnan(target)
         n = int(known.sum())
-        pred = self.net(torch.from_numpy(seq).to(device), torch.from_numpy(head).to(device))
+        extra_input = None if extra is None else self.extra.batch(extra, device)
+        pred = self.net(torch.from_numpy(seq).to(device), torch.from_numpy(head).to(device), extra_input)
         diff = torch.where(known, pred - torch.nan_to_num(target), torch.zeros_like(pred))
         return (diff**2).sum() / max(n, 1), n
 
-    def _evaluate(self, seq: np.ndarray, head: np.ndarray, y: np.ndarray, device) -> float:
+    def _evaluate(self, seq: np.ndarray, head: np.ndarray, y: np.ndarray, device, extra: np.ndarray | None = None) -> float:
         import torch
 
         self.net.eval()
@@ -282,7 +308,7 @@ class SequenceModel(Model):
         with torch.no_grad():
             for i in range(0, len(y), 4 * self.config.batch_size):
                 s = slice(i, i + 4 * self.config.batch_size)
-                loss, n = self._loss(seq[s], head[s], y[s], device)
+                loss, n = self._loss(seq[s], head[s], y[s], device, None if extra is None else extra[s])
                 total += loss.item() * n
                 count += n
         return total / max(count, 1)
@@ -291,13 +317,15 @@ class SequenceModel(Model):
         import torch
 
         seq, head = self._inputs(f)
+        extra = self.extra.rows(f) if self.extra is not None else None
         device = torch.device(pick_device(self.config.device))
         self.net.to(device).eval()
         out = []
         with torch.no_grad():
             for i in range(0, len(seq), 4 * self.config.batch_size):
                 s = slice(i, i + 4 * self.config.batch_size)
-                out.append(self.net(torch.from_numpy(seq[s]).to(device), torch.from_numpy(head[s]).to(device)).cpu().numpy())
+                extra_input = None if extra is None else self.extra.batch(extra[s], device)
+                out.append(self.net(torch.from_numpy(seq[s]).to(device), torch.from_numpy(head[s]).to(device), extra_input).cpu().numpy())
         self.net.to("cpu")
         z = np.concatenate(out) if out else np.zeros((0, len(LABELS)), np.float32)
         return (z * np.asarray(self.norm.y_std, np.float32) + np.asarray(self.norm.y_mean, np.float32)).astype(np.float32)
@@ -313,6 +341,7 @@ class SequenceModel(Model):
                 "seq_channels": list(SEQ_CHANNELS),
                 "labels": list(LABELS),
                 "history": self.history,
+                **(self.extra.state() if self.extra is not None else {}),
             },
             path / "model.pt",
         )
@@ -326,9 +355,11 @@ class SequenceModel(Model):
         self.norm = Normaliser(**ckpt["norm"])
         self.head_cols = ckpt["head_cols"]
         self.history = ckpt["history"]
+        if self.extra is not None:
+            self.extra.load_state(ckpt)
         n_seq = len(SEQ_CHANNELS) + len(MASKED_CHANNELS)
         n_head = len(self.head_cols) + len(self.norm.head_flagged)
-        self.net = _build_net(self.encoder, n_seq, n_head, self.config)
+        self.net = self._net(n_seq, n_head)
         self.net.load_state_dict(ckpt["state_dict"])
 
 

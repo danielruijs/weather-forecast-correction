@@ -18,6 +18,17 @@ Cache contract (Dict `forecast-correction-dashboard`), written by #13:
   - `timeline[]`: the +1 h forecasts of that window, as `recent_history` items (for the chart over time).
 - `"performance"`: the same `performance` over all stations, plus `"stations"`: how many were scored.
 
+WeatherNext 2 extension (#17), an offline evaluation written by `modal_wn2::wn2_dashboard` and refreshed daily
+by `modal_wn2::refresh_dashboard` (`wn2/dashboard_entries.py`), not by the hourly predictor; the page hides the
+section without it:
+
+- `"wn2"`: `about` (text), `splits` (`{"val", "test"}` date ranges), `head` / `head_label` (the WN2 run shown),
+  `models[]` (`key`, `label`, `val_score`, `test_score`, `shown`; score = the selection rule's mean RMSE skill),
+  `effect` (per arm of `wn2/runs.py`: `{"label", "val" | "test": {"per_seed": [...], "mean", "seed_spread"}}`: head − control),
+  `test_by_horizon[]` (`horizon_h`, and per variable `{"n", "raw", "transformer", "wn2"}`: test-year MAE),
+  `stations`, `generated_at`.
+- `"wn2:station:<station_id>"`: `{"station_id", "test_by_horizon": [...]}` for one station.
+
 Times are ISO 8601 in UTC with `Z` (a naive time breaks `stale` and the page). Numbers are finite or
 null: JSON has no inf or NaN, so an infinite conformal half-width (`q = inf`) is written as a null interval.
 
@@ -58,6 +69,17 @@ def create_app(cache: Mapping, now: Callable[[], datetime] = lambda: datetime.no
         if entry is None:
             raise HTTPException(404, "no forecast issued yet")
         return {**entry, "stale": is_stale(entry["issued_at"], now())}
+
+    @app.get("/api/wn2")
+    def wn2() -> dict | None:
+        return cache.get("wn2")
+
+    @app.get("/api/wn2/stations/{station_id}")
+    def wn2_station(station_id: str) -> dict:
+        entry = cache.get(f"wn2:station:{station_id}")
+        if entry is None:
+            raise HTTPException(404, "no WN2 evaluation for this station")
+        return entry
 
     return app
 
@@ -172,6 +194,8 @@ PAGE = """<!doctype html>
   .hist td.h, .hist th:nth-child(3) { text-align: left; padding-left: 12px; }
   details summary { cursor: pointer; color: var(--navy); font-weight: 600; margin: 12px 0; }
   .chart { width: 100%; height: auto; display: block; }
+  .wide { overflow-x: auto; }
+  .wn2t td:first-child { white-space: normal; }  /* long run labels wrap, so the score columns stay in view */
   .key { display: flex; gap: 16px; flex-wrap: wrap; font-size: 13px; color: var(--muted); margin-top: 4px; }
   .key i { display: inline-block; width: 18px; height: 0; border-top: 2px solid; vertical-align: middle; margin-right: 6px; }
 
@@ -228,6 +252,7 @@ const deg = v => minus(String(Math.round(v) || 0)) + "°";
 const ANCHORS = ["Abisko", "Gällivare", "Luleå", "Lycksele", "Storlien", "Sveg", "Mora", "Gävle", "Uppsala", "Stockholm", "Norrköping", "Göteborg", "Visby", "Växjö", "Malmö"];
 let ANCHOR = {};  // station_id -> short city name for the tags that carry a name
 let STATIONS = [], ALL = null, CUR = null, SEL = null, H = 1, VAR = "temperature_c", map = null;
+let WN2 = null, WN2_STATION = null;  // the WeatherNext 2 extension's offline evaluation (null: not in the cache) and this station's part
 const markers = {};
 const sel = document.getElementById("station"), out = document.getElementById("out");
 
@@ -314,6 +339,37 @@ function historyTable(rows, k) {  // grouped by target hour: the observation onc
     (rest.length ? "<details><summary>Show " + rest.length + ' earlier hours</summary><table class="hist">' + head + body(rest) + "</table></details>" : "");
 }
 
+function wn2Table(rows, k) {  // test-year mean absolute error per horizon: MEPS, the selected Transformer, the WN2 head
+  if (!rows || !rows.length) return '<p class="pending">No test-year rows.</p>';
+  const d = VARS[k].d + 1;
+  return '<div class="wide"><table><tr><th>Horizon</th><th>MEPS error</th><th>Transformer error</th><th>WN2 head error</th><th>WN2 vs Transformer</th></tr>' +
+    rows.map(r => { const s = r[k];
+      if (!s || s.transformer == null) return "<tr><td>+" + r.horizon_h + ' h</td><td colspan="4" class="pending">no data</td></tr>';
+      const g = s.wn2 != null && s.transformer ? (1 - s.wn2 / s.transformer) * 100 : null;
+      const cls = g == null || Math.abs(g) < 0.05 ? "" : g > 0 ? "better" : "worse";  // under 0.05 % is rounding
+      return '<tr title="' + s.n + ' hours"><td>+' + r.horizon_h + " h</td><td>" + num(s.raw, d) + "</td><td>" + num(s.transformer, d) + "</td><td>" + num(s.wn2, d) +
+        '</td><td class="' + cls + '">' + (g == null ? "–" : cls ? (g > 0 ? "+" : "−") + Math.abs(g).toFixed(1) + " %" : "±" + Math.abs(g).toFixed(1) + " %") + "</td></tr>";
+    }).join("") + "</table></div>";
+}
+
+function wn2Section(k) {  // the WeatherNext 2 extension: an offline evaluation, never a live forecast
+  if (!WN2) return "";
+  const v = VARS[k], sc = x => x == null ? "–" : (+x).toFixed(4);
+  const eff = (e, split) => !e || !e[split] ? "–" : e[split].per_seed.map(x => x == null ? "–" : sgn(x, 4)).join(", ") +
+    "<br><small>seed spread " + sc(e[split].seed_spread) + "</small>";
+  let h = '<h3>WeatherNext 2 extension (offline evaluation)</h3><p class="note">' + esc(WN2.about) + "</p>";
+  h += '<h4>Scores</h4><div class="wide"><table class="wn2t"><tr><th>Model</th><th>Validation</th><th>Test year</th></tr>' +
+    WN2.models.map(m => "<tr><td>" + (m.shown ? "<b>" + esc(m.label) + "</b>" : esc(m.label)) + "</td><td>" + sc(m.val_score) + "</td><td>" + sc(m.test_score) + "</td></tr>").join("") +
+    '</table></div><p class="note">Mean RMSE skill over the 8 outputs; higher is better. The validation year (' + esc(WN2.splits.val) + ") decides; the test year (" +
+    esc(WN2.splits.test) + ") is reported only.</p>";
+  const effects = Object.values(WN2.effect || {});
+  if (effects.length) h += '<h4>Effect of the latents (head − control, per seed)</h4><div class="wide"><table class="wn2t"><tr><th>Latents</th><th>Validation</th><th>Test year</th></tr>' +
+    effects.map(e => "<tr><td>" + esc(e.label) + "</td><td>" + eff(e, "val") + "</td><td>" + eff(e, "test") + "</td></tr>").join("") + "</table></div>";
+  h += "<h4>Test-year average error, this station, " + v.unit + "</h4>" + (WN2_STATION ? wn2Table(WN2_STATION.test_by_horizon, k) : '<p class="pending">No WN2 evaluation for this station.</p>');
+  h += "<h4>Test-year average error, all stations" + (WN2.stations ? " (" + WN2.stations + ")" : "") + ", " + v.unit + "</h4>" + wn2Table(WN2.test_by_horizon, k);
+  return h + '<p class="note">WN2 head shown: ' + esc(WN2.head_label) + ". Hover a row for the number of hours scored.</p>";
+}
+
 function render(d) {
   const s = STATIONS.find(x => x.station_id === d.station_id) || {};
   const k = VAR, v = VARS[k];
@@ -328,7 +384,7 @@ function render(d) {
   h += "<h3>Average error, last " + ((d.performance || ALL || {}).days || 7) + " days, " + v.unit + "</h3><h4>This station</h4>" + perfTable(d.performance, k) +
     "<h4>All stations" + (ALL && ALL.stations ? " (" + ALL.stations + ")" : "") + "</h4>" + perfTable(ALL, k) +
     '<p class="note">Model ' + esc(d.model_version) + ". Hover a row for the number of hours scored.</p>";
-  return h;
+  return h + wn2Section(k);
 }
 function paint() { if (CUR) { out.innerHTML = render(CUR); document.getElementById("var").onchange = e => { VAR = e.target.value; paint(); }; } }
 
@@ -367,15 +423,19 @@ function declutter() {  // greedy: a tag (and its name) that would touch one alr
 async function show(id) {
   SEL = id; sel.value = id;
   history.replaceState(null, "", "?station=" + encodeURIComponent(id));
-  const r = await fetch("api/stations/" + encodeURIComponent(id));
-  CUR = r.ok ? await r.json() : null;
-  if (CUR) paint(); else out.innerHTML = '<div class="banner missing">No forecast issued yet for this station.</div>';
+  const [r, w] = await Promise.all([fetch("api/stations/" + encodeURIComponent(id)),
+    WN2 ? fetch("api/wn2/stations/" + encodeURIComponent(id)).catch(() => null) : null]);
+  const cur = r.ok ? await r.json() : null, wst = w && w.ok ? await w.json() : null;
+  if (SEL !== id) return;  // another station was chosen while this one loaded: don't show the old one
+  CUR = cur; WN2_STATION = wst;
+  if (CUR) paint(); else out.innerHTML = '<div class="banner missing">No forecast issued yet for this station.</div>' + wn2Section(VAR);
   if (map) { paintMap(); const m = markers[id]; if (m && !map.getBounds().contains(m.getLatLng())) map.panTo(m.getLatLng()); }
 }
 
 (async () => {
-  const [list, all] = await Promise.all([fetch("api/stations").then(r => r.json()), fetch("api/performance").then(r => r.json())]);
-  STATIONS = list; ALL = all;
+  const [list, all, wn2] = await Promise.all([fetch("api/stations").then(r => r.json()), fetch("api/performance").then(r => r.json()),
+    fetch("api/wn2").then(r => r.ok ? r.json() : null).catch(() => null)]);
+  STATIONS = list; ALL = all; WN2 = wn2;
   if (!list.length) { out.innerHTML = '<div class="banner missing">No stations in the cache yet.</div>'; return; }
   document.getElementById("sub").textContent = list.length + " SMHI stations · MEPS corrected by our model · Swedish time";
   list.sort((a, b) => (a.name || a.station_id).localeCompare(b.name || b.station_id, "sv"));
