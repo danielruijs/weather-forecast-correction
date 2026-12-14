@@ -68,7 +68,9 @@ class SequenceConfig(Config):
     # refit without validation: the learning rate of each epoch as early stopping's run used it (the
     # plateau schedule then has nothing to react to); the last value is kept for later epochs
     lr_schedule: list[float] | None = None
-    # yearly update (plan §6): start from this saved model's weights and normalisation instead of fresh ones
+    # yearly update (plan §6): start from this saved model's weights and normalisation instead of fresh ones.
+    # The normalisation, head_flagged included, stays the first checkpoint's: a head column without gaps in
+    # that year gets no present flag later, and its later gaps are filled with that year's mean.
     init_from: str | None = None
 
 
@@ -206,6 +208,10 @@ class SequenceModel(Model):
             prev = load_model(Path(cfg.init_from))
             if type(prev) is not type(self) or prev.head_cols != self.head_cols:
                 raise ValueError(f"{cfg.init_from} is not a {self.name} with the same input columns")
+            # the saved run records this config, so a different network size would only fail when reloaded
+            changed = [k for k in ("d_model", "layers", "heads", "head_hidden") if getattr(prev.config, k) != getattr(cfg, k)]
+            if changed:
+                raise ValueError(f"{cfg.init_from} was trained with other {', '.join(changed)} than this config")
             self.norm, net = prev.norm, prev.net
         else:
             y_raw = train.table.select(pl.col(LABELS).cast(pl.Float32)).to_numpy()
