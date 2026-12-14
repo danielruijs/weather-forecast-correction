@@ -162,8 +162,10 @@ def yearly_updates_figure(
                     label=f"+{horizon} h")
             ax.axhline(horizon_rows[f"{metric}_raw"][-1], color=SLOTS[slot], linestyle="--", linewidth=0.8, alpha=0.6)
 
+            published_rows = None
             if published is not None:
                 published_rows = published.filter((pl.col("variable") == variable) & (pl.col("horizon_h") == horizon))
+            if published_rows is not None and published_rows.height:
                 # beside the last checkpoint, not on top of it
                 ax.plot(horizon_rows["years"][-1] + 0.25, published_rows[metric][0], color=SLOTS[slot], marker="*",
                         markersize=11, markeredgecolor="white", linestyle="none")

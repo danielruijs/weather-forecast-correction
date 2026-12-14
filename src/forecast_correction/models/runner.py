@@ -14,6 +14,7 @@ A run directory ``data/models/{model}/{run_id}/`` holds::
 
 from __future__ import annotations
 
+import calendar
 import json
 import logging
 import os
@@ -320,8 +321,15 @@ def calibrate_run(run_dir: Path, features: Features, coverage: float = COVERAGE,
 
 
 def yearly_cutoffs(start: datetime, final: datetime) -> list[datetime]:
-    """Ends of the expanding checkpoints: every anniversary of ``final`` after ``start``'s year, ending with ``final``."""
-    return [final.replace(year=y) for y in range(start.year + 1, final.year)] + [final]
+    """Ends of the expanding checkpoints: every anniversary of ``final`` after ``start``'s year, ending with ``final``.
+    A 29 February ``final`` falls on 28 February in the other years."""
+
+    def anniversary(year: int) -> datetime:
+        if (final.month, final.day) == (2, 29) and not calendar.isleap(year):
+            return final.replace(year=year, day=28)
+        return final.replace(year=year)
+
+    return [anniversary(year) for year in range(start.year + 1, final.year)] + [final]
 
 
 def yearly_updates(
@@ -335,11 +343,10 @@ def yearly_updates(
     started from the previous one and trained on the new year only, up to the final training cutoff
     (end of validation). The checkpoint list is written (frozen) before any of them predicts the test
     year; then every checkpoint scores that same year. Writes ``yearly_checkpoints.json`` and
-    ``yearly_mae.parquet`` next to ``model_selection.json`` and returns the json's path."""
-    checkpoints_path = selection.parent / "yearly_checkpoints.json"
-    if checkpoints_path.exists():
-        raise FileExistsError(f"{checkpoints_path} exists: its checkpoints are frozen; compare in a new selection directory")
+    ``yearly_mae.parquet`` next to ``model_selection.json`` and returns the json's path.
 
+    When ``yearly_checkpoints.json`` already exists, nothing is trained: the checkpoints it lists are
+    scored again, so a run that failed after freezing them can be resumed."""
     selection_record = json.loads(selection.read_text())
     winner, splits = selection_record["winner"], Splits.from_json(selection_record["splits"])
     if winner not in ("lstm", "transformer"):
@@ -347,17 +354,53 @@ def yearly_updates(
         # boosting / TabPFN's growing context if one of them wins a future comparison
         raise NotImplementedError(f"yearly updates for {winner}")
 
-    winner_run = _record(Path(selection_record["candidates"][winner]))
+    winner_dir = Path(selection_record["candidates"][winner])
+    if not (winner_dir / "run.json").exists():
+        # the selection stores the runs' paths where they were made, on the Modal Volume
+        raise FileNotFoundError(f"run `fc-train yearly` on Modal: {winner_dir} is not on this machine")
+
+    issue_times = features.table["issue_time"]
+    if issue_times.max() < splits.test_end - H:
+        raise ValueError(f"loaded data end at {issue_times.max()}, before the test year does; load all its months")
+
+    checkpoints_path = selection.parent / "yearly_checkpoints.json"
+    if checkpoints_path.exists():
+        checkpoints = json.loads(checkpoints_path.read_text())["checkpoints"]
+        log.info("%s exists: scoring its %d frozen checkpoints without training", checkpoints_path, len(checkpoints))
+    else:
+        checkpoints_record = _fit_checkpoints(selection, winner_dir, splits, features, out_root, data_args, cutoffs)
+        # frozen before the test year is predicted
+        checkpoints_path.write_text(json.dumps(checkpoints_record, indent=2, default=str))
+        checkpoints = checkpoints_record["checkpoints"]
+
+    curve = [
+        predict_run(Path(checkpoint["run"]), features, "test").with_columns(
+            cutoff=pl.lit(checkpoint["cutoff"]), years=pl.lit(checkpoint["years"])
+        )
+        for checkpoint in checkpoints
+    ]
+    pl.concat(curve).write_parquet(selection.parent / "yearly_mae.parquet")
+    return checkpoints_path
+
+
+def _fit_checkpoints(
+    selection: Path,
+    winner_dir: Path,
+    splits: Splits,
+    features: Features,
+    out_root: Path,
+    data_args: dict[str, Any] | None,
+    cutoffs: list[datetime] | None,
+) -> dict[str, Any]:
+    """Train the yearly checkpoints of ``yearly_updates``; returns the record to freeze."""
+    winner_run = _record(winner_dir)
+    winner = winner_run["model"]
     data_args = {**(data_args or {}), "splits": "yearly", "selection": str(selection.absolute())}
     check_stations(winner_run, data_args)
 
     start = splits.start or datetime.fromisoformat(winner_run["data"]["train"]["first_issue_time"])
-    issue_times = features.table["issue_time"]
-    if issue_times.min() > start or issue_times.max() < splits.test_end - H:
-        raise ValueError(
-            f"loaded data ({issue_times.min()} … {issue_times.max()}) do not cover training through the test year; "
-            "load all their months"
-        )
+    if features.table["issue_time"].min() > start:
+        raise ValueError(f"loaded data start after the winner's first training hour {start}; load all its months")
 
     # every update trains as long as the published refit (the epochs and learning rates chosen on validation)
     params = winner_run["config"] | model_class(winner).refit_config(winner_run["fit_info"])
@@ -385,8 +428,7 @@ def yearly_updates(
         })
         previous_run, year_start = checkpoint_run, cutoff
 
-    # frozen before the test year is predicted
-    checkpoints_record = {
+    return {
         "created": datetime.now(UTC).isoformat(),
         "git_commit": git_commit(),
         "model": winner,
@@ -394,13 +436,3 @@ def yearly_updates(
         "params": params,
         "checkpoints": checkpoints,
     }
-    checkpoints_path.write_text(json.dumps(checkpoints_record, indent=2, default=str))
-
-    curve = [
-        predict_run(Path(checkpoint["run"]), features, "test").with_columns(
-            cutoff=pl.lit(checkpoint["cutoff"]), years=pl.lit(checkpoint["years"])
-        )
-        for checkpoint in checkpoints
-    ]
-    pl.concat(curve).write_parquet(selection.parent / "yearly_mae.parquet")
-    return checkpoints_path

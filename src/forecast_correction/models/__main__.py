@@ -124,7 +124,11 @@ def main() -> None:
     p.add_argument("--station", type=int, help="station for the station-week figure (default Stockholm, 98230)")
     p.add_argument("--week", type=lambda s: datetime.strptime(s, "%Y-%m-%d").replace(tzinfo=UTC), help="first day, YYYY-MM-DD")
 
-    p = sub.add_parser("yearly", help="yearly-update checkpoints of the frozen winner, scored on the test year (plan §6)")
+    p = sub.add_parser(
+        "yearly",
+        help="yearly-update checkpoints of the frozen winner, scored on the test year (plan §6). Run it on Modal, where "
+        "the selection's run paths are; a rerun only scores the checkpoints already frozen",
+    )
     p.add_argument("selection", type=Path)
     p.add_argument("--out", type=Path, default=MODELS_DIR)
     _data_args(p)
@@ -177,6 +181,7 @@ def main() -> None:
         published = None
         if test_metrics.exists():
             published = pl.read_parquet(test_metrics).filter(pl.col("label").str.ends_with("(refit, published)"))
+            published = published if published.height else None
         yearly_updates_figure(mae, path.parent / "yearly_updates.png", json.loads(path.read_text())["model"], published)
         print(path)
     elif args.cmd == "calibrate":
