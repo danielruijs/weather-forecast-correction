@@ -360,3 +360,102 @@ def test_sequence_refit_replays_the_learning_rates(fake_features, tmp_path, capl
     # with validation, the schedule is the plateau scheduler's again (and the log says so)
     info = LSTMModel(**small | {"lr_schedule": [1e-4]}).fit(select(f, splits, "train"), select(f, splits, "val"))
     assert info["history"][0]["lr"] == 1e-3 and "lr_schedule is ignored" in caplog.text
+
+
+# --- yearly updates (#16) ----------------------------------------------------------------------
+
+
+def test_yearly_cutoffs_are_anniversaries_of_the_final_cutoff():
+    from forecast_correction.models.runner import yearly_cutoffs
+
+    final = datetime(2024, 11, 23, tzinfo=UTC)
+    cutoffs = yearly_cutoffs(datetime(2016, 11, 8, 3, tzinfo=UTC), final)
+    assert cutoffs[0] == datetime(2017, 11, 23, tzinfo=UTC) and cutoffs[-1] == final and len(cutoffs) == 8
+    # start and final in the same year (pilot data): one checkpoint, not none
+    assert yearly_cutoffs(datetime(2024, 3, 1, tzinfo=UTC), final) == [final]
+    # 29 February falls on 28 February in the other years
+    leap_day = datetime(2024, 2, 29, tzinfo=UTC)
+    assert yearly_cutoffs(datetime(2022, 6, 1, tzinfo=UTC), leap_day) == [datetime(2023, 2, 28, tzinfo=UTC), leap_day]
+
+
+def test_yearly_updates_say_to_run_on_modal_when_the_winners_run_is_not_here(fake_features, tmp_path):
+    from forecast_correction.models.runner import yearly_updates
+
+    features, _, _, selection_path = _flow(fake_features, tmp_path)
+    selection_record = json.loads(selection_path.read_text())
+    selection_record["candidates"]["transformer"] = "/data/models/transformer/not-here"
+    selection_record["winner"] = "transformer"
+    selection_path.write_text(json.dumps(selection_record))
+    with pytest.raises(FileNotFoundError, match="on Modal"):
+        yearly_updates(selection_path, features, tmp_path / "yearly")
+
+
+@pytest.mark.fit
+def test_yearly_updates_warm_start_each_year_and_score_the_test_year(fake_features, tmp_path):
+    import torch
+
+    from forecast_correction.models.report import yearly_updates_figure
+    from forecast_correction.models.runner import yearly_updates
+    from forecast_correction.models.sequence import TransformerModel
+
+    small = {"max_epochs": 2, "d_model": 8, "heads": 2, "head_hidden": 16, "batch_size": 128, "device": "cpu"}
+    features, splits, _, selection_path = _flow(fake_features, tmp_path)
+    first_hour = features.table["issue_time"].min()
+    transformer_run = fit_run("transformer", features, splits, small, out_root=tmp_path, run_id="r")
+    selection_record = json.loads(selection_path.read_text())
+    # transformer wins, whatever ranks first on fake data
+    selection_record["candidates"]["transformer"] = str(transformer_run)
+    selection_record["winner"] = "transformer"
+    selection_path.write_text(json.dumps(selection_record))
+
+    cutoffs = [first_hour + days * D for days in (20, 30, 40)]
+    checkpoints_path = yearly_updates(selection_path, features, tmp_path / "yearly", cutoffs=cutoffs)
+    checkpoints = json.loads(checkpoints_path.read_text())["checkpoints"]
+
+    assert [checkpoint["cutoff"] for checkpoint in checkpoints] == [cutoff.isoformat() for cutoff in cutoffs]
+    assert checkpoints[0]["warm_start_from"] is None and checkpoints[1]["warm_start_from"] == checkpoints[0]["run"]
+    # each update trains on its new year only, and keeps the first checkpoint's normalisation
+    assert datetime.fromisoformat(checkpoints[1]["first_issue_time"]) == cutoffs[0]
+    assert all(checkpoint["samples"] > 0 for checkpoint in checkpoints)
+
+    first, second = (load_model(Path(checkpoint["run"]) / "model") for checkpoint in checkpoints[:2])
+    assert first.norm == second.norm
+
+    # init_from starts from the previous weights: with lr 0 (so no weight decay either) they stay exactly as loaded
+    first_weights = str(Path(checkpoints[0]["run"]) / "model")
+    unchanged = TransformerModel(**small | {"init_from": first_weights, "lr": 0.0, "max_epochs": 1})
+    unchanged.fit(select(features, splits, "train"))
+    pairs = zip(first.net.state_dict().values(), unchanged.net.state_dict().values(), strict=True)
+    assert all(torch.equal(before, after) for before, after in pairs)
+
+    curve = pl.read_parquet(checkpoints_path.parent / "yearly_mae.parquet")
+    assert curve["cutoff"].n_unique() == 3 and curve.height == 3 * 8
+    # same test hours for every checkpoint
+    assert curve.group_by("variable", "horizon_h").agg(pl.col("n").n_unique())["n"].max() == 1
+    assert curve["mae"].is_finite().all()
+
+    last_checkpoint = curve.filter(pl.col("cutoff") == pl.col("cutoff").max())  # stands in for the published model
+    yearly_updates_figure(curve, checkpoints_path.parent / "yearly_updates.png", published=last_checkpoint)
+    assert (checkpoints_path.parent / "yearly_updates.png").exists()
+    # no published rows: the figure is drawn without the stars
+    yearly_updates_figure(curve, checkpoints_path.parent / "no_published.png", published=last_checkpoint.clear())
+    assert (checkpoints_path.parent / "no_published.png").exists()
+
+    # a warm start from a checkpoint with another network size fails before training
+    with pytest.raises(ValueError, match="d_model"):
+        TransformerModel(**small | {"init_from": first_weights, "d_model": 16}).fit(select(features, splits, "train"))
+
+    # a rerun trains nothing and only scores the frozen checkpoints again (resumes a failed scoring)
+    frozen_before = checkpoints_path.read_text()
+    runs_before = sorted((tmp_path / "yearly" / "transformer").iterdir())
+    (checkpoints_path.parent / "yearly_mae.parquet").unlink()
+    yearly_updates(selection_path, features, tmp_path / "yearly", cutoffs=cutoffs)
+    assert checkpoints_path.read_text() == frozen_before
+    assert sorted((tmp_path / "yearly" / "transformer").iterdir()) == runs_before
+    assert pl.read_parquet(checkpoints_path.parent / "yearly_mae.parquet").equals(curve)
+
+    checkpoints_path.unlink()
+    selection_record["winner"] = "rolling_bias"
+    selection_path.write_text(json.dumps(selection_record))
+    with pytest.raises(NotImplementedError):
+        yearly_updates(selection_path, features, tmp_path / "yearly")

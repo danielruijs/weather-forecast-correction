@@ -14,6 +14,7 @@ A run directory ``data/models/{model}/{run_id}/`` holds::
 
 from __future__ import annotations
 
+import calendar
 import json
 import logging
 import os
@@ -314,3 +315,124 @@ def calibrate_run(run_dir: Path, features: Features, coverage: float = COVERAGE,
     path.write_text(json.dumps(published, indent=2, default=str))
     log.info("intervals (coverage %.2f):\n%s", coverage, q)
     return path
+
+
+# --- yearly updates (#16) ---------------------------------------------------------------------
+
+
+def yearly_cutoffs(start: datetime, final: datetime) -> list[datetime]:
+    """Ends of the expanding checkpoints: every anniversary of ``final`` after ``start``'s year, ending with ``final``.
+    A 29 February ``final`` falls on 28 February in the other years."""
+
+    def anniversary(year: int) -> datetime:
+        if (final.month, final.day) == (2, 29) and not calendar.isleap(year):
+            return final.replace(year=year, day=28)
+        return final.replace(year=year)
+
+    return [anniversary(year) for year in range(start.year + 1, final.year)] + [final]
+
+
+def yearly_updates(
+    selection: Path,
+    features: Features,
+    out_root: Path = MODELS_DIR,
+    data_args: dict[str, Any] | None = None,
+    cutoffs: list[datetime] | None = None,
+) -> Path:
+    """Plan §6 continuous training of the frozen winner: one checkpoint per added year, each warm
+    started from the previous one and trained on the new year only, up to the final training cutoff
+    (end of validation). The checkpoint list is written (frozen) before any of them predicts the test
+    year; then every checkpoint scores that same year. Writes ``yearly_checkpoints.json`` and
+    ``yearly_mae.parquet`` next to ``model_selection.json`` and returns the json's path.
+
+    When ``yearly_checkpoints.json`` already exists, nothing is trained: the checkpoints it lists are
+    scored again, so a run that failed after freezing them can be resumed."""
+    selection_record = json.loads(selection.read_text())
+    winner, splits = selection_record["winner"], Splits.from_json(selection_record["splits"])
+    if winner not in ("lstm", "transformer"):
+        # shortcut: only the sequence models' update (warm start) is implemented; add XGBoost's continued
+        # boosting / TabPFN's growing context if one of them wins a future comparison
+        raise NotImplementedError(f"yearly updates for {winner}")
+
+    winner_dir = Path(selection_record["candidates"][winner])
+    if not (winner_dir / "run.json").exists():
+        # the selection stores the runs' paths where they were made, on the Modal Volume
+        raise FileNotFoundError(f"run `fc-train yearly` on Modal: {winner_dir} is not on this machine")
+
+    issue_times = features.table["issue_time"]
+    if issue_times.max() < splits.test_end - H:
+        raise ValueError(f"loaded data end at {issue_times.max()}, before the test year does; load all its months")
+
+    checkpoints_path = selection.parent / "yearly_checkpoints.json"
+    if checkpoints_path.exists():
+        checkpoints = json.loads(checkpoints_path.read_text())["checkpoints"]
+        log.info("%s exists: scoring its %d frozen checkpoints without training", checkpoints_path, len(checkpoints))
+    else:
+        checkpoints_record = _fit_checkpoints(selection, winner_dir, splits, features, out_root, data_args, cutoffs)
+        # frozen before the test year is predicted
+        checkpoints_path.write_text(json.dumps(checkpoints_record, indent=2, default=str))
+        checkpoints = checkpoints_record["checkpoints"]
+
+    curve = [
+        predict_run(Path(checkpoint["run"]), features, "test").with_columns(
+            cutoff=pl.lit(checkpoint["cutoff"]), years=pl.lit(checkpoint["years"])
+        )
+        for checkpoint in checkpoints
+    ]
+    pl.concat(curve).write_parquet(selection.parent / "yearly_mae.parquet")
+    return checkpoints_path
+
+
+def _fit_checkpoints(
+    selection: Path,
+    winner_dir: Path,
+    splits: Splits,
+    features: Features,
+    out_root: Path,
+    data_args: dict[str, Any] | None,
+    cutoffs: list[datetime] | None,
+) -> dict[str, Any]:
+    """Train the yearly checkpoints of ``yearly_updates``; returns the record to freeze."""
+    winner_run = _record(winner_dir)
+    winner = winner_run["model"]
+    data_args = {**(data_args or {}), "splits": "yearly", "selection": str(selection.absolute())}
+    check_stations(winner_run, data_args)
+
+    start = splits.start or datetime.fromisoformat(winner_run["data"]["train"]["first_issue_time"])
+    if features.table["issue_time"].min() > start:
+        raise ValueError(f"loaded data start after the winner's first training hour {start}; load all its months")
+
+    # every update trains as long as the published refit (the epochs and learning rates chosen on validation)
+    params = winner_run["config"] | model_class(winner).refit_config(winner_run["fit_info"])
+    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+
+    checkpoints, previous_run, year_start = [], None, start
+    for cutoff in cutoffs or yearly_cutoffs(start, splits.val_end):
+        # train = the new year [year_start, cutoff); validation and calibration are not used; test = the plan's test year
+        checkpoint_splits = Splits(
+            train_end=cutoff, val_end=cutoff, cal_end=splits.cal_end, test_end=splits.test_end, start=year_start
+        )
+        checkpoint_params = params | {"init_from": str(previous_run / "model") if previous_run else None}
+        run_id = f"yearly-{stamp}-{cutoff:%Y-%m-%d}"
+        checkpoint_run = fit_run(winner, features, checkpoint_splits, checkpoint_params, out_root, run_id, data_args)
+
+        trained_on = _record(checkpoint_run)["data"]["train"]
+        checkpoints.append({
+            "cutoff": cutoff.isoformat(),
+            "run": str(checkpoint_run.absolute()),
+            "warm_start_from": str(previous_run.absolute()) if previous_run else None,
+            "first_issue_time": trained_on["first_issue_time"],
+            "last_issue_time": trained_on["last_issue_time"],
+            "samples": trained_on["rows"],
+            "years": round((cutoff - start).days / 365.25, 2),
+        })
+        previous_run, year_start = checkpoint_run, cutoff
+
+    return {
+        "created": datetime.now(UTC).isoformat(),
+        "git_commit": git_commit(),
+        "model": winner,
+        "update": "warm start from the previous checkpoint, train on the new year",
+        "params": params,
+        "checkpoints": checkpoints,
+    }
