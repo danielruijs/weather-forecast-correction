@@ -38,6 +38,7 @@ REGISTRY = {
     "tabpfn": "forecast_correction.models.tabpfn_station:TabPFNStation",
     "lstm": "forecast_correction.models.sequence:LSTMModel",
     "transformer": "forecast_correction.models.sequence:TransformerModel",
+    "wn2_transformer": "forecast_correction.models.wn2_head:WN2TransformerModel",  # #17 extension, not a core candidate
 }
 
 

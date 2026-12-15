@@ -119,9 +119,15 @@ def verify(root: Path, obs: pl.DataFrame, start: datetime, end: datetime) -> int
     return found
 
 
+def as_utc(t: datetime) -> datetime:
+    """``t`` in UTC; a time without a timezone is taken as UTC (``astimezone`` would read it as the machine's local
+    time, so a replay on a laptop in CET would issue the hour before)."""
+    return t.replace(tzinfo=UTC) if t.tzinfo is None else t.astimezone(UTC)
+
+
 def issue_hour(t: datetime, root: Path = PREDICTIONS_DIR, models_dir: Path = MODELS_DIR) -> dict:
     """Issue and archive hour ``t``, then attach the observations that arrived for the last 48 h of issues."""
-    t = t.astimezone(UTC).replace(minute=0, second=0, microsecond=0)
+    t = as_utc(t).replace(minute=0, second=0, microsecond=0)
     published = newest_published(models_dir)
     bundle = load_bundle(published, models_dir)
     rows = issue(build_live(t, bundle.stations), bundle)
@@ -140,7 +146,7 @@ def _num(x: float | None, digits: int = 2) -> float | None:
 
 
 def _iso(t: datetime) -> str:
-    return t.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return as_utc(t).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def _items(rows: pl.DataFrame, history: bool) -> dict[int, list[dict]]:
