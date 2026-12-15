@@ -96,3 +96,18 @@ def test_issue_archive_verify_and_cache(tmp_path):
     # the dashboard serves the entries as they are
     api = TestClient(create_app(entries, now=lambda: t1)).get("/api/stations/1000").json()
     assert api == {**e, "stale": False}
+
+
+def test_naive_times_are_utc(monkeypatch):
+    """A replay time without a timezone means UTC, whatever the machine's local timezone."""
+    import time
+    from zoneinfo import ZoneInfo
+
+    monkeypatch.setenv("TZ", "Europe/Stockholm")
+    time.tzset()
+    try:
+        assert live.as_utc(datetime(2026, 12, 8, 22)) == datetime(2026, 12, 8, 22, tzinfo=UTC)
+        assert live.as_utc(datetime(2026, 12, 8, 23, tzinfo=ZoneInfo("Europe/Stockholm"))) == datetime(2026, 12, 8, 22, tzinfo=UTC)
+    finally:
+        monkeypatch.delenv("TZ")
+        time.tzset()

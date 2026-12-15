@@ -153,6 +153,7 @@ activemq-data/
 .env
 .envrc
 .venv
+.venv-wn2/
 env/
 venv/
 ENV/
