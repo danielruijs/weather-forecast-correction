@@ -129,6 +129,18 @@ metrics of every checkpoint go to `yearly_mae.parquet` and the curve to `yearly_
 `yearly_checkpoints.json` (resumes a run that failed after freezing them). The published model is drawn as a star when `report` has written its test metrics. Only the sequence models' update is implemented (XGBoost's continued boosting
 and TabPFN's growing context are not). On Modal: `train_gpu --args "yearly ... --months 2016-11:2026-11"`.
 
+**Monthly retraining** (#15): `fc-train retrain --cutoff 2026-12` updates the active model for the month
+starting at the cutoff, using only labels known then. It retrains the comparison's published model from scratch
+with the same config (the refit's epochs), on everything from its first training hour up to cutoff − 365 days.
+Warm-started updates lost 5–6 % on temperature to such a retrain in #16. It then calibrates the intervals on the
+365 days before the cutoff, so they cover every season. The record (with a `retrain` entry:
+cutoff, train and calibration windows, the record its config came from) is written as `candidate.json`, loaded the way the hourly
+predictor loads it, and only then renamed to `comparison/<id>/monthly/YYYY-MM/published_model.json`. The
+hourly predictor uses the newest month of the newest comparison, else the comparison's own record. A failed run
+publishes nothing, so the previous model stays active. A month that is already published is not retrained again,
+so there is one version per month. On Modal, `modal_train.retrain` runs it on the 1st of each month at 06:00 UTC
+after rebuilding the previous month's features (`modal deploy -m forecast_correction.modal_train`).
+
 Full-data runs go to Modal (`forecast_correction/modal_train.py`): the same commands, run in a
 container, with features and runs on the `forecast-correction-training` Volume:
 

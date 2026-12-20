@@ -8,6 +8,7 @@
     uv run fc-train calibrate data/models/<winner>/<refit_id> --months 2024-10:2025-11
     uv run fc-train report data/models/comparison/<id>/model_selection.json data/models/<winner>/<refit_id>
     uv run fc-train yearly data/models/comparison/<id>/model_selection.json --months 2016-11:2026-11
+    uv run fc-train retrain --cutoff 2026-12      # monthly: retrain on all data, calibrate, publish the active model
     uv run fc-train tabpfn-bench --months 2025-03:2025-06 --station 98230 --label err_t2m_1h
     uv run fc-train tabpfn-download        # once: license + weights to data/pretrained/tabpfn/
     uv run fc-train models
@@ -43,6 +44,7 @@ from forecast_correction.models.runner import (
     fit_run,
     predict_run,
     refit_winner,
+    retrain_month,
     yearly_updates,
 )
 
@@ -133,6 +135,14 @@ def main() -> None:
     p.add_argument("--out", type=Path, default=MODELS_DIR)
     _data_args(p)
 
+    p = sub.add_parser(
+        "retrain",
+        help="monthly retraining (#15): retrain the published model from scratch up to a year before the cutoff, calibrate on "
+        "that year and publish it as the active model; a month already published is left as it is",
+    )
+    p.add_argument("--cutoff", help="YYYY-MM: the month it is published for, using what is known at its start (default: this month)")
+    p.add_argument("--features-dir", type=Path, default=FEATURES_DIR)
+
     p = sub.add_parser("tabpfn-bench", help="time one TabPFN context and estimate the full run")
     p.add_argument("--station", type=int, required=True)
     p.add_argument("--label", choices=LABELS, default=LABELS[0])
@@ -161,6 +171,10 @@ def main() -> None:
 
     if args.cmd == "compare":
         print(compare_runs(args.run_dirs, args.out))
+        return
+    if args.cmd == "retrain":
+        month = args.cutoff or f"{datetime.now(UTC):%Y-%m}"
+        print(retrain_month(datetime.strptime(month, "%Y-%m").replace(tzinfo=UTC), args.features_dir))
         return
     if args.cmd == "report":
         from forecast_correction.models.report import report

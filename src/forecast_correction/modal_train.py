@@ -12,6 +12,12 @@ TabPFN weights to ``forecast-correction-training`` (mounted as the data director
     uv run modal volume ls forecast-correction-training /models
     uv run modal volume get forecast-correction-training /models/comparison/<id> data/models/comparison/
 
+Monthly retraining (#15) runs on a schedule once this app is deployed (``modal run`` of the functions
+above keeps working):
+
+    uv run modal deploy -m forecast_correction.modal_train              # retrain on the 1st of every month
+    uv run python -c "import modal; modal.Function.from_name('forecast-correction-train', 'retrain').spawn('2026-12')"
+
 ``--args`` is any ``fc-train`` command line. ``--detach`` keeps the run going after the terminal
 closes. TabPFN needs its weights on the training Volume once (after ``fc-train tabpfn-download``
 locally): ``uv run modal volume put forecast-correction-training data/pretrained/tabpfn /pretrained/tabpfn``.
@@ -102,3 +108,22 @@ def train(args: str) -> None:
 @app.function(image=image, volumes=volumes, gpu="L40S", cpu=8, memory=GPU_MEMORY, timeout=DAY)
 def train_gpu(args: str) -> None:
     _run("fc-train", args)
+
+
+# 06:00 UTC on the 1st: the hourly update has had the last month's outcomes for hours by then. max_containers=1:
+# a month is never retrained twice at once (and a rerun of a published month does nothing).
+@app.function(
+    image=image, volumes=volumes, gpu="L40S", cpu=8, memory=GPU_MEMORY, timeout=DAY,
+    schedule=modal.Cron("0 6 1 * *"), max_containers=1,
+)
+def retrain(month: str | None = None) -> None:
+    """Rebuild the features of the month before ``month`` (YYYY-MM, default: this month) from the raw data
+    the hourly update keeps current, then ``fc-train retrain --cutoff month``; the next hourly forecast
+    uses the published version."""
+    from datetime import UTC, datetime, timedelta
+
+    month = month or f"{datetime.now(UTC):%Y-%m}"
+    previous = f"{datetime.strptime(month, '%Y-%m') - timedelta(days=1):%Y-%m}"
+    features.remote(previous, previous)
+    training.reload()  # see the features that container committed
+    _run("fc-train", f"retrain --cutoff {month}")
