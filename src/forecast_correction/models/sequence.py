@@ -37,7 +37,7 @@ from forecast_correction.features.builder import (
     Features,
     tabular_feature_columns,
 )
-from forecast_correction.models.base import Config, Model, pick_device
+from forecast_correction.models.base import Config, Model, load_model, pick_device
 from forecast_correction.models.tabular import matrix
 
 log = logging.getLogger(__name__)
@@ -68,6 +68,10 @@ class SequenceConfig(Config):
     # refit without validation: the learning rate of each epoch as early stopping's run used it (the
     # plateau schedule then has nothing to react to); the last value is kept for later epochs
     lr_schedule: list[float] | None = None
+    # yearly update (plan §6): start from this saved model's weights and normalisation instead of fresh ones.
+    # The normalisation, head_flagged included, stays the first checkpoint's: a head column without gaps in
+    # that year gets no present flag later, and its later gaps are filled with that year's mean.
+    init_from: str | None = None
 
 
 @dataclass
@@ -219,9 +223,24 @@ class SequenceModel(Model):
 
         self.head_cols = head_columns(train.table)
         head = matrix(train.table, self.head_cols)
-        y_raw = train.table.select(pl.col(LABELS).cast(pl.Float32)).to_numpy()
-        self.norm = Normaliser.fit(train.seq, head, y_raw)
+        if cfg.init_from:
+            # warm start keeps the previous normalisation: the weights were learnt on those input scales
+            prev = load_model(Path(cfg.init_from))
+            if type(prev) is not type(self) or prev.head_cols != self.head_cols:
+                raise ValueError(f"{cfg.init_from} is not a {self.name} with the same input columns")
+            # the saved run records this config, so a different network size would only fail when reloaded
+            changed = [k for k in ("d_model", "layers", "heads", "head_hidden") if getattr(prev.config, k) != getattr(cfg, k)]
+            if changed:
+                raise ValueError(f"{cfg.init_from} was trained with other {', '.join(changed)} than this config")
+            self.norm, net = prev.norm, prev.net
+        else:
+            y_raw = train.table.select(pl.col(LABELS).cast(pl.Float32)).to_numpy()
+            self.norm = Normaliser.fit(train.seq, head, y_raw)
+
         X_seq, X_head = _encode(train.seq, head, self.norm)
+        if not cfg.init_from:
+            net = self._net(X_seq.shape[-1], X_head.shape[-1])
+
         Y = self._targets(train)
         if self.extra is not None:
             self.extra.prepare(train)
@@ -232,7 +251,7 @@ class SequenceModel(Model):
             VY = self._targets(val)
             val_extra_rows = self.extra.rows(val) if self.extra is not None else None
 
-        self.net = self._net(X_seq.shape[-1], X_head.shape[-1]).to(device)
+        self.net = net.to(device)
         opt = torch.optim.AdamW(self.net.parameters(), lr=cfg.lr, weight_decay=cfg.weight_decay)
         sched = torch.optim.lr_scheduler.ReduceLROnPlateau(opt, factor=0.5, patience=max(1, cfg.patience // 2))
         rng = np.random.default_rng(cfg.seed)
