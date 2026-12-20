@@ -46,11 +46,15 @@ class Bundle:
     q: pl.DataFrame
 
 
-def newest_published(models_dir: Path = MODELS_DIR) -> Path:
+def newest_published(models_dir: Path = MODELS_DIR, monthly: bool = True) -> Path:
+    """The active model: the newest monthly retrain (#15) of the newest comparison, else (or with ``monthly``
+    False) that comparison's own ``published_model.json``."""
     found = sorted(models_dir.glob("comparison/*/published_model.json"))  # comparison ids are UTC timestamps
     if not found:
         raise FileNotFoundError(f"no published_model.json under {models_dir / 'comparison'}")
-    return found[-1]
+    # a retrain's record only appears once it is complete, so a failed retrain leaves the previous one active
+    retrains = sorted(found[-1].parent.glob("monthly/*/published_model.json")) if monthly else []
+    return (retrains or found)[-1]
 
 
 def load_bundle(published: Path, models_dir: Path = MODELS_DIR) -> Bundle:

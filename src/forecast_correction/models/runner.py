@@ -27,7 +27,7 @@ import numpy as np
 import polars as pl
 
 from forecast_correction.config import MODELS_DIR, git_commit
-from forecast_correction.features.builder import LABELS, Features
+from forecast_correction.features.builder import LABELS, Features, mask_labels_after
 from forecast_correction.models.base import (
     load_model,
     machine,
@@ -35,7 +35,7 @@ from forecast_correction.models.base import (
     measure,
     model_class,
 )
-from forecast_correction.models.data import H, Splits, describe, select, subset
+from forecast_correction.models.data import FEATURES_DIR, H, Splits, describe, load_features, month_stems, select, subset
 from forecast_correction.models.predictions import (
     COVERAGE,
     add_intervals,
@@ -270,13 +270,15 @@ def _apply_intervals(run_dir: Path, q: pl.DataFrame) -> None:
     (run_dir / "run.json").write_text(json.dumps(record, indent=2, default=str))
 
 
-def calibrate_run(run_dir: Path, features: Features, coverage: float = COVERAGE, data_args: dict[str, Any] | None = None) -> Path:
+def calibrate_run(
+    run_dir: Path, features: Features, coverage: float = COVERAGE, data_args: dict[str, Any] | None = None, out: Path | None = None
+) -> Path:
     """Predict the calibration split, fit the conformal half-widths (``interval_widths.parquet``, added to
     every later prediction of this run, and put on every earlier one, the calibration rows included)
     and write ``published_model.json``: where the weights are, how to load and call the model, its
     training cutoff, stations and intervals. It goes next to the run's ``model_selection.json`` (into
     the run directory only for runs not refit from a selection). Returns its path. With ``data_args``,
-    refuses stations other than the run was fit on. Safe to run again: the old intervals are removed
+    refuses stations other than the run was fit on. ``out``: write the record there instead. Safe to run again: the old intervals are removed
     before the calibration split is predicted."""
     check_stations(_record(run_dir), data_args)
     # predictions_cal must not use an old q; it is moved aside (not deleted) so a failed calibration
@@ -311,7 +313,8 @@ def calibrate_run(run_dir: Path, features: Features, coverage: float = COVERAGE,
         "intervals": q.to_dicts(),
         "calibration": record["evaluations"]["cal"]["data"],
     }
-    path = (Path(selection).parent if selection else run_dir) / "published_model.json"
+    path = out or (Path(selection).parent if selection else run_dir) / "published_model.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(published, indent=2, default=str))
     log.info("intervals (coverage %.2f):\n%s", coverage, q)
     return path
@@ -436,3 +439,68 @@ def _fit_checkpoints(
         "params": params,
         "checkpoints": checkpoints,
     }
+
+
+# --- monthly retraining (#15) -----------------------------------------------------------------
+
+CALIBRATION = timedelta(days=365)  # a full year, so the intervals cover every season
+
+
+def retrain_month(
+    cutoff: datetime, features_dir: Path = FEATURES_DIR, models_dir: Path = MODELS_DIR, calibration: timedelta = CALIBRATION
+) -> Path:
+    """Retrain the published model of the newest comparison for the month starting at ``cutoff``, with the
+    labels known by then: from scratch, with the same config (the refit's epochs), on everything from its
+    first training hour up to ``cutoff - calibration`` (#16: warm-started updates lost 5-6 % on temperature
+    to a retrain on all the data), then calibrate the intervals on [cutoff - calibration, cutoff). The record
+    is checked to load as the hourly predictor loads it and only then moved to ``comparison/<id>/monthly/
+    YYYY-MM/published_model.json``, which makes it active. Returns its path; a month already published is
+    kept as it is (one version per month)."""
+    from forecast_correction.live import load_bundle, newest_published
+
+    if cutoff != cutoff.replace(day=1, hour=0, minute=0, second=0, microsecond=0):
+        raise ValueError(f"the cutoff starts a month, got {cutoff}")
+    month = f"{cutoff:%Y-%m}"
+    base_path = newest_published(models_dir, monthly=False)
+    published = base_path.parent / "monthly" / month / "published_model.json"
+    if published.exists():
+        log.info("%s is already published; not retraining", published)
+        return published
+
+    base = json.loads(base_path.read_text())
+    base_run = _record(models_dir / base["model"] / base["version"])  # as load_bundle finds it, on any mount
+    train_start = datetime.fromisoformat(base_run["data"]["train"]["first_issue_time"])
+    cal_start = cutoff - calibration
+    if cal_start <= datetime.fromisoformat(base["training_cutoff"]) + H:
+        raise ValueError(f"{base_path} is trained up to {base['training_cutoff']}: nothing new before {cal_start}")
+
+    first, last = f"{train_start:%Y-%m}", f"{cutoff - H:%Y-%m}"
+    stems = month_stems(first, last, features_dir)
+    expected = (cutoff.year - train_start.year) * 12 + cutoff.month - train_start.month
+    if len(stems) != expected:
+        raise FileNotFoundError(f"{expected} feature months {first} … {last} needed, found {[s.name for s in stems]}")
+    f = load_features(stems, base.get("stations"))
+    if f.table["issue_time"].max() < cutoff - H:
+        raise ValueError(f"features end at {f.table['issue_time'].max()}, before {cutoff - H}; rebuild {last}")
+    # outcomes observed after the cutoff are not known to a run at the cutoff, not even for calibration
+    f = Features(mask_labels_after(f.table, cutoff - H), f.seq)
+
+    splits = Splits(train_end=cal_start, val_end=cal_start, cal_end=cutoff, start=train_start)
+    data_args = {"months": f"{first}:{last}", "example": False, "stations": base.get("stations"), "splits": "monthly"}
+    run_id = f"monthly-{month}-{datetime.now(UTC):%Y%m%dT%H%M%SZ}"
+    run = fit_run(base["model"], f, splits, base_run["config"], models_dir, run_id, data_args)
+
+    candidate = calibrate_run(run, f, data_args=data_args, out=published.with_name("candidate.json"))
+    record = json.loads(candidate.read_text()) | {
+        "retrain": {
+            "cutoff": cutoff.isoformat(),
+            "train": [train_start.isoformat(), cal_start.isoformat()],  # half-open issue-time windows
+            "calibration": [cal_start.isoformat(), cutoff.isoformat()],
+            "config_from": str(base_path),
+        }
+    }
+    candidate.write_text(json.dumps(record, indent=2, default=str))
+    load_bundle(candidate, models_dir)  # the hourly predictor can load it, or it is not published
+    candidate.replace(published)
+    log.info("published %s (%s %s)", published, record["model"], record["version"])
+    return published
