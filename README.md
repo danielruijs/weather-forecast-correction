@@ -1,5 +1,7 @@
 # weather-forecast-correction
 
+**[Report](REPORT.md):** what we did, the data, the method, the results and how to run the code.
+
 ## Data
 
 Downloading the data, uploading it to Modal and what the files look like:
