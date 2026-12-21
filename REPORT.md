@@ -54,7 +54,8 @@ flowchart LR
 1. **Train: fit every model.**
    - **Rolling bias:** the station's average error over the last 30 days, at the same time of day and the same
      number of hours ahead.
-   - **XGBoost:** shared by all stations, one model per output.
+   - **XGBoost:** shared by all stations, with a separate model for each output (2 variables × 4 hours ahead, so 8
+     models).
    - **LSTM and Transformer:** shared by all stations, predicting all outputs at once. Each reads the
      24 h of observations as a sequence and combines that with the other inputs.
    - **TabPFN** (a pretrained model) was also tested, but dropped as too slow and expensive for live prediction, as
@@ -64,7 +65,8 @@ flowchart LR
 2. **Validation: pick the best.** The winner is the model that lowers RMSE the most compared with raw MEPS, averaged
    over all outputs. We call this the skill: 0 is no better than MEPS, 0.25 is 25 % lower RMSE. RMSE rather than MAE,
    because most hours are dry, and MAE would reward never forecasting rain. The rule was fixed before the test year
-   was looked at. The winner is then retrained on Train + Validation, so it also learns from the newest year.
+   was looked at. The results below are still given as MAE, because it reads directly as the typical error in °C or
+   mm/h. The winner is then retrained on Train + Validation, so it also learns from the newest year.
 3. **Calibration: set the 90 % intervals** (split conformal prediction). The winner predicts the calibration year,
    which it never trained on. For each output, the interval is made just wide enough that 90 % of the actual values
    there fall inside it.
@@ -97,8 +99,9 @@ training on the next year only. Every version was scored on the same test year. 
 ![Test-year MAE after each yearly update](data/models/comparison/20261206T182532Z/yearly_updates.png)
 
 **Live operation.** Because retraining from scratch did better, the live model is retrained from scratch on the 1st
-of every month. It trains on everything up to a year before and sets the intervals on that last year. The first run, in December 2026, trained on 11.3 million samples in 22 minutes
-on one GPU, and was about as accurate as the Transformer from the comparison above.
+of every month. It trains on everything up to a year before and sets the intervals on that last year. The live model is the Transformer that won the comparison above, retrained
+from scratch each month. The first retrain, in December 2026, trained on 11.3 million samples in 22 minutes on one
+GPU, and was about as accurate as the version scored in the comparison.
 
 The hourly forecasts are shown on a [web dashboard](https://daniel-ruijs--forecast-correction-web-web.us-east.modal.run). A map shows the corrected temperature at every station. For a
 chosen station, it shows the next 24 h with MEPS, the corrected forecast and the 90 % interval, how far off both were
