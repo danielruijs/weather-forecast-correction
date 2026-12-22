@@ -41,6 +41,11 @@ t = 14:00   run 06:00 ── published ~08:30 ✓  newest available: used
             observations up to 14:00 ✓       → the "+1 h" forecast is 9 h old, the observations 1 h
 ```
 
+So "+1 h" means one hour after *t*, not MEPS's 1-hour-ahead forecast. It is compared against the newest published MEPS run,
+which is then forecasting 4–9 h ahead (27–32 h ahead for "+24 h"). That is part of why the gain is largest at +1 h,
+but the comparison is still fair. In practice, it is the best MEPS forecast anyone could have at *t*, and the model only uses
+data that was also available then.
+
 ## Method
 
 The data is split by time into four parts, and each part is used for one step.
