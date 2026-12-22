@@ -1,6 +1,6 @@
 {
-  "created": "2026-12-06T18:25:32.271555+00:00",
-  "git_commit": null,
+  "created": "2026-12-22T13:24:54.505966+00:00",
+  "git_commit": "506c0e1",
   "rule": "rank_models: mean RMSE skill over the 8 outputs on validation hours every model predicts",
   "splits": {
     "train_end": "2023-11-23T00:00:00+00:00",
@@ -12,6 +12,7 @@
   "candidates": {
     "raw": "/data/models/raw/v1",
     "rolling_bias": "/data/models/rolling_bias/v1",
+    "last_error": "/data/models/last_error/v1",
     "xgboost": "/data/models/xgboost/v2",
     "lstm": "/data/models/lstm/v2",
     "transformer": "/data/models/transformer/v1"
@@ -32,6 +33,12 @@
     {
       "model": "xgboost",
       "score": 0.2166031301021576,
+      "outputs": 8,
+      "n": 9726674
+    },
+    {
+      "model": "last_error",
+      "score": 0.02757219225168228,
       "outputs": 8,
       "n": 9726674
     },
