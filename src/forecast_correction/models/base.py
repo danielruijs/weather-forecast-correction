@@ -33,6 +33,7 @@ from forecast_correction.features.builder import Features
 # name -> "module:Class"; imported lazily so e.g. XGBoost runs don't import torch
 REGISTRY = {
     "raw": "forecast_correction.models.baselines:RawMEPS",
+    "last_error": "forecast_correction.models.baselines:LastError",
     "rolling_bias": "forecast_correction.models.baselines:RollingBias",
     "xgboost": "forecast_correction.models.xgb:XGBoostModel",
     "tabpfn": "forecast_correction.models.tabpfn_station:TabPFNStation",

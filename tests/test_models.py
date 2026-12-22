@@ -203,6 +203,14 @@ def test_rolling_bias_history_carries_into_the_next_split(fake_features, tmp_pat
     np.testing.assert_allclose(model.predict(val), full, atol=1e-5)
 
 
+def test_last_error_repeats_the_newest_temperature_error(fake_features):
+    f = fake_features(n_stations=2, days=2)
+    err = pl.Series("cur_err_t2m", [None, *[2.5] * (f.table.height - 1)], pl.Float32)
+    pred = make_model("last_error").predict(Features(f.table.with_columns(err), f.seq))
+    assert pred.shape == (f.table.height, len(LABELS)) and (pred[0] == 0).all()  # no observation → raw MEPS
+    assert (pred[1:, :4] == 2.5).all() and (pred[:, 4:] == 0).all()  # LABELS: 4 x t2m, then 4 x precip
+
+
 # --- TabPFN contexts (no weights needed) ------------------------------------------------------
 
 
@@ -236,7 +244,7 @@ def test_cli_fit_and_predict_baselines_on_the_example(tmp_path):
         assert out.returncode == 0, out.stderr
         return out.stdout
 
-    for name in ("raw", "rolling_bias"):
+    for name in ("raw", "last_error", "rolling_bias"):
         run_dir = run("fit", name, "--example", "--out", str(tmp_path), "--run-id", "r1").strip().splitlines()[-1]
         record = json.loads((tmp_path / name / "r1" / "run.json").read_text())
         assert record["data"]["args"]["splits"] == "pilot" and record["val"]["metrics"]

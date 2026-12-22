@@ -100,7 +100,7 @@ covered), `n_interval` (hours with bounds) and mean `width`.
 ```
 # 1. every candidate on the plan splits (train → 2023-11-22, validation year); one run per model
 uv run fc-train fit raw --months 2016-11:2024-11
-uv run fc-train fit xgboost --months 2016-11:2024-11          # ... rolling_bias, tabpfn, lstm, transformer
+uv run fc-train fit xgboost --months 2016-11:2024-11          # ... rolling_bias, last_error, tabpfn, lstm, transformer
 # 2. rank on validation and freeze the winner → data/models/comparison/<id>/model_selection.json
 uv run fc-train compare data/models/raw/<run_id> data/models/xgboost/<run_id> ...
 # 3. refit the winner on train + validation (→ new run with an empty validation split)
@@ -176,6 +176,7 @@ since Modal uploads the working tree.
 | model | inputs | notes |
 |---|---|---|
 | `raw` | — | predicts 0 |
+| `last_error` | `cur_err_t2m` | MEPS's temperature error at the newest observed hour, repeated at every horizon; precipitation, and temperature without that observation, stay raw MEPS |
 | `rolling_bias` | labels only | mean error of the same station, variable, horizon and UTC hour over the preceding 30 days, using only outcomes published by `t` (outcome of `u` at `+h` is usable when `u + h + 1 h ≤ t`, so +24 h uses days 2–30). Fallback: mean over all hours of those 30 days whose outcome is known, else 0. `explain()` says which was used. Rolls on through every split using the labels in the predicted rows; for live use pass the last 31 days with `with_history(table)` |
 | `xgboost` | `tabular_feature_columns` | one regressor per output; every `grid` entry is fitted with early stopping on validation and the best per output is kept (`fit_info.chosen` in `run.json`). `device="auto"` uses CUDA when available, else CPU |
 | `tabpfn` | `tabular_feature_columns` | one context per station × output = that station's training rows with a known label, newest `max_context` rows; saved as `contexts.parquet` + `contexts.json` (references). Needs the gated TabPFN-3.5 weights (accept the license once; TabPFN opens a browser or reads `TABPFN_TOKEN`) |

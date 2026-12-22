@@ -59,6 +59,8 @@ flowchart LR
 1. **Train: fit every model.**
    - **Rolling bias:** the station's average error over the last 30 days, at the same time of day and the same
      number of hours ahead.
+   - **Last error:** MEPS's temperature error at the latest observation, used for every hour ahead. It does not correct
+     precipitation, because rain starts and stops.
    - **XGBoost:** shared by all stations, with a separate model for each output (2 variables × 4 hours ahead, so 8
      models).
    - **LSTM and Transformer:** shared by all stations, predicting all outputs at once. Each reads the
@@ -79,11 +81,13 @@ flowchart LR
 
 ## Results
 
-**The Transformer won on validation** (skill 0.247, against LSTM 0.246, XGBoost 0.217 and rolling bias 0.009).
+**The Transformer won on validation** (skill 0.247, against LSTM 0.246, XGBoost 0.217, last error 0.028 and rolling bias 0.009).
 
 ![Test-year MAE for every model, by how far ahead](data/models/comparison/20261206T182532Z/mae_by_horizon.png)
 
 - **Temperature:** the error is almost halved at +1 h (MAE 1.17 → 0.63 °C) and 19 % lower at +24 h, at every station (15–45 %, map below).
+- **How much is just the latest reading?** At +1 h, about 80 % of the gain, as the last error alone shows. That fades
+  quickly: from +6 h, the last error is worse than raw MEPS, while the model is still clearly better.
 - **Precipitation:** 20–27 % better on wet hours (> 0.1 mm/h, 13 % of hours). Over all hours it barely changes,
   because the model adds small amounts of drizzle on dry hours where MEPS correctly says 0.
 - **Intervals:** as intended, about 90 % of actual values fall inside, for temperature and precipitation alike.
@@ -94,6 +98,25 @@ flowchart LR
 ![Per-station MAE improvement over raw MEPS](data/models/comparison/20261206T182532Z/station_map.png)
 
 ![One week at Stockholm: observed, MEPS and corrected temperature with the 90 % interval](data/models/comparison/20261206T182532Z/station_week.png)
+
+### Why MEPS can be 8 °C off in the north
+
+On cold days, the dashboard shows very large MEPS errors at many northern stations. For example, Kvikkjokk-Årrenjarka on
+22 December 2026 at 09:00, when the station measured **−21.6 °C**:
+
+| Forecast made | 24 h before | 12 h before | 6 h before | 1 h before |
+|---|---|---|---|---|
+| MEPS | −11.9 °C | −12.1 °C | −12.6 °C | −13.7 °C |
+| Corrected | −16.0 °C | −20.9 °C | −21.2 °C | −21.2 °C |
+
+This is not a bug: the values match MET Norway's files. But it does not mean that MEPS was 8 °C wrong for the whole
+area either. MEPS forecasts an average for a 2.5 km square, and we compare it with one thermometer. On calm, clear winter
+nights, the coldest air collects at the bottom of valleys, as around this station, so the station can be much colder than
+the rest of its square. MEPS was probably also too warm for the area, as no square within about 20 km was below −16 °C. We
+cannot tell how much each part contributes. Our model does better because it sees the station's latest readings.
+
+Such large differences are rare. MEPS was 8 °C off or more in 0.7 % of the test year's hours in the north (above 64°N) and
+0.03 % in the south (below 60°N). In the north, this rises to about 5 % when it is colder than −15 °C.
 
 **Retraining over time.** A live model keeps getting new data, so we simulated retraining it once a year. The
 model was first trained on one year, then updated seven times, each time continuing from the previous version and
@@ -124,6 +147,12 @@ as much as two training runs differ by chance. Details in
 
 **Limitations**
 
+- **Raw MEPS is not a finished forecast.** We compare with MEPS at the grid cell, while our model also sees the
+  station's own latest readings. MET Norway, for example, [corrects MEPS temperatures with observations](https://www.met.no/publikasjoner/met-info/_/attachment/inline/72b46136-5c85-4384-b49c-0b13397e90a5:367c7e5aca011457c817c1169a332bd8deb62117/met-info-20-2026.pdf)
+  before publishing them on Yr, and we have not compared with such a forecast. The results show that we improve MEPS at
+  these stations. They do not show that we have a better weather model, since ours needs MEPS as input.
+- **Only at stations it was trained on.** Every model is tested on new times, but at the same 142 stations. We do not
+  know how well it generalizes to other stations, and it needs recent observations from the station it corrects.
 - **Drizzle on dry hours.** On dry hours the model predicts about 0.02 mm of rain on average where MEPS correctly
   says 0. That is why precipitation barely improves over all hours, and why many southern stations are worse than
   MEPS (by up to about 20 %). Setting very small amounts to 0 would likely fix most of it.

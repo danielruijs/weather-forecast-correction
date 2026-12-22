@@ -1,6 +1,10 @@
-"""Baselines (#6): raw MEPS and the 30-day rolling bias.
+"""Baselines (#6): raw MEPS, the last error and the 30-day rolling bias.
 
 **Raw MEPS** predicts a zero error, so its corrected forecast is the MEPS forecast itself.
+
+**Last error** predicts that MEPS stays as wrong as it was at the newest observed hour (``cur_err_t2m``), at
+every horizon: what a fresh station reading gives without a model. Temperature only: rain starts and stops, so
+precipitation is left as raw MEPS, and so is temperature when that hour has no observation.
 
 **Rolling bias** predicts, for station s, variable v, horizon h and issue time t, the mean of the
 error ``err_{v}_{h}h`` over earlier issue times at the same UTC hour of day in the preceding 30 days,
@@ -54,6 +58,23 @@ class RawMEPS(Model):
 
     def predict(self, f: Features) -> np.ndarray:
         return np.zeros((f.table.height, len(LABELS)), np.float32)
+
+    def _save(self, path: Path) -> None:
+        pass
+
+    def _load(self, path: Path) -> None:
+        pass
+
+
+class LastError(Model):
+    name = "last_error"
+
+    def fit(self, train: Features, val: Features | None = None) -> dict[str, Any]:
+        return {}
+
+    def predict(self, f: Features) -> np.ndarray:
+        err = f.table["cur_err_t2m"].fill_null(0).to_numpy()
+        return np.stack([err if c.startswith("err_t2m") else np.zeros_like(err) for c in LABELS], axis=1).astype(np.float32)
 
     def _save(self, path: Path) -> None:
         pass

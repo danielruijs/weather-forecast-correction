@@ -27,13 +27,13 @@ def test_compare_refit_calibrate_and_test(fake_features, tmp_path):
     splits = Splits(train_end=t0 + 20 * D, val_end=t0 + 40 * D, cal_end=t0 + 60 * D, test_end=t0 + 80 * D)
     runs = [
         fit_run(m, f, splits, p, out_root=tmp_path, run_id="r")
-        for m, p in (("raw", {}), ("rolling_bias", {}), ("xgboost", XGB))
+        for m, p in (("raw", {}), ("rolling_bias", {}), ("last_error", {}), ("xgboost", XGB))
     ]
 
     sel_path = compare_runs(runs, tmp_path / "comparison", "c")
     sel = json.loads(sel_path.read_text())
     assert sel["ranking"][0]["model"] == sel["winner"]
-    assert set(sel["candidates"]) == {"raw", "rolling_bias", "xgboost"}
+    assert set(sel["candidates"]) == {"raw", "rolling_bias", "last_error", "xgboost"}
 
     # paths stay as given (made absolute), not resolved through symlinks such as a volume mount
     link = tmp_path / "link"
@@ -86,7 +86,7 @@ def test_compare_refit_calibrate_and_test(fake_features, tmp_path):
     for name in ("test_metrics.md", "mae_by_horizon.png", "station_week.png", "station_week_precip.png", "station_map.png"):
         assert (out / name).stat().st_size > 0
     table = pl.read_parquet(out / "test_metrics.parquet")
-    assert table["label"].n_unique() == 4 and table["training_cutoff"].is_not_null().all()
+    assert table["label"].n_unique() == 5 and table["training_cutoff"].is_not_null().all()
     assert f"{sel['winner']} (refit, published)" in (out / "test_metrics.md").read_text()
 
 

@@ -31,7 +31,7 @@ from forecast_correction.models.predictions import WET_MM
 log = logging.getLogger(__name__)
 
 # dataviz reference palette: categorical slots in fixed order (validated, light mode), text inks, diverging poles
-SLOTS = ("#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17")
+SLOTS = ("#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17", "#6a4ce2")
 INK, INK_2, GRID = "#191919", "#666666", "#e5e5e5"
 DIVERGING = ("#ec4647", "#efefef", "#257de0")  # worse (red), no change (gray), better (blue)
 UNITS = {"t2m": "°C", "precip": "mm/h"}
